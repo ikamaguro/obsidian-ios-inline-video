@@ -115,7 +115,8 @@ export class InlineVideoPlayer {
 	private orientationBtn: HTMLButtonElement | null = null;
 	private speedBtn: HTMLButtonElement | null = null;
 	private expandBtn: HTMLButtonElement | null = null;
-	private timeLabel: HTMLSpanElement | null = null;
+	private currentTimeLabel: HTMLSpanElement | null = null;
+	private durationLabel: HTMLSpanElement | null = null;
 	private seekTrackEl: HTMLDivElement | null = null;
 	private seekBufferedEl: HTMLDivElement | null = null;
 	private seekFillEl: HTMLDivElement | null = null;
@@ -459,28 +460,43 @@ export class InlineVideoPlayer {
 		seekContainer.appendChild(seekTrack);
 		controls.appendChild(seekContainer);
 
-		// Buttons row
+		// Compact time row directly below seek bar
+		const timeRow = document.createElement("div");
+		timeRow.className = "ivp-time-row";
+
+		const currentTimeLabel = document.createElement("span");
+		currentTimeLabel.className = "ivp-time";
+		currentTimeLabel.textContent = "0:00";
+
+		const durationLabel = document.createElement("span");
+		durationLabel.className = "ivp-time";
+		durationLabel.textContent = "0:00";
+
+		timeRow.appendChild(currentTimeLabel);
+		timeRow.appendChild(durationLabel);
+		controls.appendChild(timeRow);
+
+		// Buttons row: 3-column grid with large Play/Pause dead-center below the seek bar
 		const bar = document.createElement("div");
 		bar.className = "ivp-bar";
 
 		const leftGroup = document.createElement("div");
-		leftGroup.className = "ivp-bar-group";
+		leftGroup.className = "ivp-bar-group ivp-bar-left";
 
-		const playBtn = this.createControlButton("play", "再生 / 一時停止", 18);
-		const skipBackBtn = this.createControlButton("skipBack", `${this.settings.skipSeconds}秒戻る`, 17);
-		const skipFwdBtn = this.createControlButton("skipForward", `${this.settings.skipSeconds}秒進む`, 17);
-
-		const timeLabel = document.createElement("span");
-		timeLabel.className = "ivp-time";
-		timeLabel.textContent = "0:00 / 0:00";
-
-		leftGroup.appendChild(playBtn);
+		const skipBackBtn = this.createControlButton("skipBack", `${this.settings.skipSeconds}秒戻る`, 18);
+		const skipFwdBtn = this.createControlButton("skipForward", `${this.settings.skipSeconds}秒進む`, 18);
 		leftGroup.appendChild(skipBackBtn);
 		leftGroup.appendChild(skipFwdBtn);
-		leftGroup.appendChild(timeLabel);
+
+		const centerGroup = document.createElement("div");
+		centerGroup.className = "ivp-bar-group ivp-bar-center";
+
+		const playBtn = this.createControlButton("play", "再生 / 一時停止", 28);
+		playBtn.classList.add("ivp-btn-play");
+		centerGroup.appendChild(playBtn);
 
 		const rightGroup = document.createElement("div");
-		rightGroup.className = "ivp-bar-group";
+		rightGroup.className = "ivp-bar-group ivp-bar-right";
 
 		const speedBtn = document.createElement("button");
 		speedBtn.type = "button";
@@ -488,7 +504,7 @@ export class InlineVideoPlayer {
 		speedBtn.setAttribute("aria-label", "再生速度");
 		speedBtn.textContent = "1x";
 
-		// Portrait / Landscape orientation toggle (replaces loop button)
+		// Portrait / Landscape orientation toggle
 		const orientationBtn = this.createControlButton("rotateLandscape", "横再生に切替", 18);
 		const muteBtn = this.createControlButton("volumeOn", "ミュート切替", 18);
 		const expandBtn = this.createControlButton("collapse", "全画面を閉じる", 17);
@@ -499,6 +515,7 @@ export class InlineVideoPlayer {
 		rightGroup.appendChild(expandBtn);
 
 		bar.appendChild(leftGroup);
+		bar.appendChild(centerGroup);
 		bar.appendChild(rightGroup);
 		controls.appendChild(bar);
 		wrapper.appendChild(controls);
@@ -517,7 +534,8 @@ export class InlineVideoPlayer {
 		this.orientationBtn = orientationBtn;
 		this.speedBtn = speedBtn;
 		this.expandBtn = expandBtn;
-		this.timeLabel = timeLabel;
+		this.currentTimeLabel = currentTimeLabel;
+		this.durationLabel = durationLabel;
 		this.seekTrackEl = seekContainer;
 		this.seekBufferedEl = seekBuffered;
 		this.seekFillEl = seekFill;
@@ -1091,7 +1109,7 @@ export class InlineVideoPlayer {
 		const zone: "left" | "center" | "right" = relX < 0.35 ? "left" : relX > 0.65 ? "right" : "center";
 
 		const now = Date.now();
-		if (this.lastTapZone === zone && now - this.lastTapTime <= DOUBLE_TAP_WINDOW_MS) {
+		if (zone !== "center" && this.lastTapZone === zone && now - this.lastTapTime <= DOUBLE_TAP_WINDOW_MS) {
 			if (this.singleTapTimer !== null) {
 				window.clearTimeout(this.singleTapTimer);
 				this.singleTapTimer = null;
@@ -1101,10 +1119,8 @@ export class InlineVideoPlayer {
 
 			if (zone === "left") {
 				this.seekBy(-this.settings.skipSeconds);
-			} else if (zone === "right") {
-				this.seekBy(this.settings.skipSeconds);
 			} else {
-				this.togglePlay();
+				this.seekBy(this.settings.skipSeconds);
 			}
 			return;
 		}
@@ -1121,11 +1137,13 @@ export class InlineVideoPlayer {
 	}
 
 	private performSingleFullscreenTap(): void {
+		// Single tap never toggles play/pause.
+		// In portrait mode controls stay below the video, so tapping the video does nothing.
 		if (this.isPortraitLayout()) {
-			this.togglePlay();
 			return;
 		}
 
+		// In landscape mode, single tap only toggles control bar visibility.
 		this.setControlsVisible(!this.controlsVisible);
 		if (this.controlsVisible) {
 			this.scheduleAutoHide();
@@ -1228,22 +1246,6 @@ export class InlineVideoPlayer {
 				const rotator = doc.createElement("div");
 				rotator.className = "ivp-rotator ivp-controls-visible";
 
-				const topBar = doc.createElement("div");
-				topBar.className = "ivp-fs-topbar";
-
-				const closeBtn = doc.createElement("button");
-				closeBtn.type = "button";
-				closeBtn.className = "ivp-theater-close";
-				closeBtn.setAttribute("aria-label", "全画面を閉じる");
-				closeBtn.textContent = "✕ 閉じる";
-				closeBtn.addEventListener("click", (e) => {
-					e.preventDefault();
-					e.stopPropagation();
-					this.exitTheaterMode();
-				});
-				topBar.appendChild(closeBtn);
-
-				rotator.appendChild(topBar);
 				rotator.appendChild(wrapper);
 				contentEl.appendChild(rotator);
 
@@ -1444,7 +1446,7 @@ export class InlineVideoPlayer {
 			this.thumbBadgeEl.textContent = Number.isFinite(dur) && dur > 0 ? formatTime(dur) : "動画";
 		}
 		if (this.playBtn) {
-			setButtonIcon(this.playBtn, isPlaying ? "pause" : "play", 18);
+			setButtonIcon(this.playBtn, isPlaying ? "pause" : "play", 28);
 		}
 		if (this.muteBtn) {
 			const muted = this.video.muted || this.volumeCtrl.getVolume() <= 0.005;
@@ -1484,8 +1486,11 @@ export class InlineVideoPlayer {
 		if (this.seekTrackEl) {
 			this.seekTrackEl.setAttribute("aria-valuenow", String(Math.round(pct)));
 		}
-		if (this.timeLabel) {
-			this.timeLabel.textContent = `${formatTime(current)} / ${formatTime(duration)}`;
+		if (this.currentTimeLabel) {
+			this.currentTimeLabel.textContent = formatTime(current);
+		}
+		if (this.durationLabel) {
+			this.durationLabel.textContent = formatTime(duration);
 		}
 	}
 
@@ -1548,7 +1553,8 @@ export class InlineVideoPlayer {
 		this.orientationBtn = null;
 		this.speedBtn = null;
 		this.expandBtn = null;
-		this.timeLabel = null;
+		this.currentTimeLabel = null;
+		this.durationLabel = null;
 		this.seekTrackEl = null;
 		this.seekBufferedEl = null;
 		this.seekFillEl = null;

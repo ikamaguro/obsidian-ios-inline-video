@@ -1,5 +1,5 @@
 import { App } from "obsidian";
-import { InlineVideoPlayer, PlayerOverrides } from "./player";
+import { hasActiveFullscreenPlayer, InlineVideoPlayer, PlayerOverrides } from "./player";
 import { InlineVideoSettings } from "./types";
 import { isLocalVideoElement } from "./utils";
 
@@ -26,6 +26,9 @@ export class InlineVideoManager {
 		}
 
 		this.observer = new MutationObserver((mutations) => {
+			if (hasActiveFullscreenPlayer()) {
+				return;
+			}
 			let shouldScan = false;
 			let shouldPrune = false;
 

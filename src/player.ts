@@ -35,32 +35,61 @@ type StageGestureMode = "idle" | "longpress" | "volume" | "dismiss";
 type OrientationMode = "portrait" | "landscape";
 
 const activeFullscreenPlayers = new Set<InlineVideoPlayer>();
+const fullscreenListeners = new Set<(active: boolean) => void>();
+
+export function hasActiveFullscreenPlayer(): boolean {
+	return activeFullscreenPlayers.size > 0;
+}
+
+export function onFullscreenStateChange(listener: (active: boolean) => void): () => void {
+	fullscreenListeners.add(listener);
+	return () => fullscreenListeners.delete(listener);
+}
+
+function notifyFullscreenListeners(active: boolean): void {
+	for (const listener of fullscreenListeners) {
+		try {
+			listener(active);
+		} catch {
+			// Ignore listener errors
+		}
+	}
+}
 
 /**
  * Applies all required iOS WebKit / WKWebView inline playback attributes
- * to an HTMLVideoElement so iPhone never jumps to the native fullscreen player.
+ * idempotently (only mutating attributes that actually differ) so iPhone plays inline
+ * without triggering unnecessary DOM or AVPlayer pipeline reconfigurations.
  */
 export function enforceInlineAttributes(
 	video: HTMLVideoElement,
 	settings: InlineVideoSettings,
 	hideNativeControls: boolean
 ): void {
-	video.playsInline = true;
-	video.setAttribute("playsinline", "");
-	video.setAttribute("webkit-playsinline", "");
-	video.setAttribute("x-webkit-playsinline", "");
-	video.setAttribute("controlsList", "nofullscreen");
+	if (!video.playsInline) {
+		video.playsInline = true;
+	}
+	if (!video.hasAttribute("playsinline")) {
+		video.setAttribute("playsinline", "");
+	}
+	if (!video.hasAttribute("webkit-playsinline")) {
+		video.setAttribute("webkit-playsinline", "");
+	}
+	if (!video.hasAttribute("x-webkit-playsinline")) {
+		video.setAttribute("x-webkit-playsinline", "");
+	}
+	if (video.getAttribute("controlsList") !== "nofullscreen") {
+		video.setAttribute("controlsList", "nofullscreen");
+	}
 
-	// Configure pitch preservation upfront: false uses lightweight hardware varispeed on iOS
-	// and avoids AVFoundation's spectral pitch-shifter buffer flush when jumping to 2x.
 	const pitchVideo = video as HTMLVideoElement & {
 		preservesPitch?: boolean;
 		webkitPreservesPitch?: boolean;
 	};
-	if ("preservesPitch" in pitchVideo) {
+	if ("preservesPitch" in pitchVideo && pitchVideo.preservesPitch !== settings.preservePitch) {
 		pitchVideo.preservesPitch = settings.preservePitch;
 	}
-	if ("webkitPreservesPitch" in pitchVideo) {
+	if ("webkitPreservesPitch" in pitchVideo && pitchVideo.webkitPreservesPitch !== settings.preservePitch) {
 		pitchVideo.webkitPreservesPitch = settings.preservePitch;
 	}
 
@@ -69,11 +98,19 @@ export function enforceInlineAttributes(
 	}
 
 	if (hideNativeControls) {
-		video.controls = false;
-		video.removeAttribute("controls");
+		if (video.controls) {
+			video.controls = false;
+		}
+		if (video.hasAttribute("controls")) {
+			video.removeAttribute("controls");
+		}
 	} else {
-		video.controls = true;
-		video.setAttribute("controls", "");
+		if (!video.controls) {
+			video.controls = true;
+		}
+		if (!video.hasAttribute("controls")) {
+			video.setAttribute("controls", "");
+		}
 	}
 
 	if (settings.firstFramePreviewFix) {
@@ -178,6 +215,9 @@ export class InlineVideoPlayer {
 	private lastTapTime = 0;
 	private lastTapZone: "left" | "center" | "right" | null = null;
 	private appliedInitialStart = false;
+	private appliedInitialRate = false;
+	private lastRenderedCurrentSec = -1;
+	private lastRenderedDurationSec = -1;
 	private destroyed = false;
 
 	private cleanups: Array<() => void> = [];
@@ -303,7 +343,6 @@ export class InlineVideoPlayer {
 				this.video.pause();
 				return;
 			}
-			enforceInlineAttributes(this.video, this.settings, this.settings.controlMode === "custom");
 			this.volumeCtrl.resumeIfNeeded();
 			this.onPlayCallback?.(this);
 			this.hideError();
@@ -326,7 +365,7 @@ export class InlineVideoPlayer {
 					this.video.pause();
 				}
 			}
-			if (!this.isScrubbing) {
+			if (this.isTheater && this.controlsVisible && !this.isScrubbing) {
 				this.updateProgressUI();
 			}
 		};
@@ -337,16 +376,31 @@ export class InlineVideoPlayer {
 				const maxDur = Number.isFinite(this.video.duration) ? this.video.duration : this.overrides.start;
 				this.video.currentTime = clamp(this.overrides.start, 0, maxDur);
 			}
-			const targetRate = this.overrides.speed ?? this.settings.defaultPlaybackRate;
-			if (Number.isFinite(targetRate) && targetRate > 0) {
-				this.video.playbackRate = targetRate;
+			if (!this.appliedInitialRate) {
+				this.appliedInitialRate = true;
+				const targetRate = this.overrides.speed ?? this.settings.defaultPlaybackRate;
+				if (Number.isFinite(targetRate) && targetRate > 0 && Math.abs(targetRate - this.video.playbackRate) > 0.01) {
+					this.video.playbackRate = targetRate;
+				}
 			}
 			this.hideError();
 			this.syncUI();
 		};
 
+		const onDurationChange = () => {
+			if (this.thumbBadgeEl) {
+				const dur = this.video.duration;
+				this.thumbBadgeEl.textContent = Number.isFinite(dur) && dur > 0 ? formatTime(dur) : "動画";
+			}
+			if (this.isTheater && this.controlsVisible) {
+				this.updateProgressUI();
+			}
+		};
+
 		const onProgress = () => {
-			this.updateBufferedUI();
+			if (this.isTheater && this.controlsVisible) {
+				this.updateBufferedUI();
+			}
 		};
 
 		const onVolumeChange = () => {
@@ -358,7 +412,7 @@ export class InlineVideoPlayer {
 		};
 
 		const onRateChange = () => {
-			if (this.rateRampRaf === null) {
+			if (this.gestureMode !== "longpress") {
 				this.updateSpeedButtonUI();
 			}
 		};
@@ -368,12 +422,11 @@ export class InlineVideoPlayer {
 		};
 
 		this.addCleanup(this.video, "play", onPlay);
-		this.addCleanup(this.video, "playing", onPlay);
 		this.addCleanup(this.video, "pause", onPauseOrEnd);
 		this.addCleanup(this.video, "ended", onPauseOrEnd);
 		this.addCleanup(this.video, "timeupdate", onTimeUpdate);
 		this.addCleanup(this.video, "loadedmetadata", onLoadedMetadata);
-		this.addCleanup(this.video, "durationchange", onLoadedMetadata);
+		this.addCleanup(this.video, "durationchange", onDurationChange);
 		this.addCleanup(this.video, "progress", onProgress);
 		this.addCleanup(this.video, "volumechange", onVolumeChange);
 		this.addCleanup(this.video, "ratechange", onRateChange);
@@ -887,7 +940,7 @@ export class InlineVideoPlayer {
 					const nextVolume = clamp(this.volumeSlideStartLevel - vdy / sensitivity, 0, 1);
 					const applied = this.volumeCtrl.setVolume(nextVolume, true);
 					this.showVolumeBar(applied);
-					this.syncUI();
+					this.updateMuteButtonUI();
 				} else if (this.gestureMode === "dismiss") {
 					pe.preventDefault();
 					pe.stopPropagation();
@@ -1309,7 +1362,11 @@ export class InlineVideoPlayer {
 
 				doc.documentElement.classList.add("ivp-fullscreen-active");
 				doc.body.classList.add("ivp-fullscreen-active");
+				const wasEmpty = activeFullscreenPlayers.size === 0;
 				activeFullscreenPlayers.add(this);
+				if (wasEmpty) {
+					notifyFullscreenListeners(true);
+				}
 
 				wrapper.classList.add("ivp-theater-active");
 				this.rotatorEl = rotator;
@@ -1332,7 +1389,6 @@ export class InlineVideoPlayer {
 				this.syncUI();
 
 				if (autoPlay) {
-					enforceInlineAttributes(this.video, this.settings, this.settings.controlMode === "custom");
 					this.volumeCtrl.resumeIfNeeded();
 					const playPromise = this.video.play();
 					if (playPromise && typeof playPromise.catch === "function") {
@@ -1395,13 +1451,16 @@ export class InlineVideoPlayer {
 		}
 
 		containerEl?.classList.remove("ivp-fullscreen-modal");
-		activeFullscreenPlayers.delete(this);
+		const hadPlayer = activeFullscreenPlayers.delete(this);
 
 		if (activeFullscreenPlayers.size === 0) {
 			doc.documentElement.classList.remove("ivp-fullscreen-active");
 			doc.body.classList.remove("ivp-fullscreen-active");
 			document.documentElement.classList.remove("ivp-fullscreen-active");
 			document.body.classList.remove("ivp-fullscreen-active");
+			if (hadPlayer) {
+				notifyFullscreenListeners(false);
+			}
 		}
 
 		const activeModal = this.modal;
@@ -1424,6 +1483,7 @@ export class InlineVideoPlayer {
 
 	private setControlsVisible(visible: boolean): void {
 		const effectiveVisible = this.isTheater && this.isPortraitLayout() ? true : visible;
+		const becameVisible = effectiveVisible && !this.controlsVisible;
 		this.controlsVisible = effectiveVisible;
 		if (this.wrapperEl) {
 			this.wrapperEl.classList.toggle("ivp-controls-visible", effectiveVisible);
@@ -1432,6 +1492,10 @@ export class InlineVideoPlayer {
 		if (this.rotatorEl) {
 			this.rotatorEl.classList.toggle("ivp-controls-visible", effectiveVisible);
 			this.rotatorEl.classList.toggle("ivp-controls-hidden", !effectiveVisible);
+		}
+		if (becameVisible && this.isTheater) {
+			this.updateProgressUI();
+			this.updateBufferedUI();
 		}
 	}
 
@@ -1511,11 +1575,7 @@ export class InlineVideoPlayer {
 		if (this.playBtn) {
 			setButtonIcon(this.playBtn, isPlaying ? "pause" : "play", 28);
 		}
-		if (this.muteBtn) {
-			const muted = this.video.muted || this.volumeCtrl.getVolume() <= 0.005;
-			setButtonIcon(this.muteBtn, muted ? "volumeOff" : "volumeOn", 18);
-			this.muteBtn.classList.toggle("ivp-active", muted);
-		}
+		this.updateMuteButtonUI();
 		if (this.orientationBtn) {
 			const isLandscape = this.orientationMode === "landscape";
 			setButtonIcon(this.orientationBtn, isLandscape ? "rotatePortrait" : "rotateLandscape", 18);
@@ -1532,6 +1592,19 @@ export class InlineVideoPlayer {
 		this.updateBufferedUI();
 	}
 
+	private updateMuteButtonUI(): void {
+		if (!this.muteBtn) {
+			return;
+		}
+		const muted = this.video.muted || this.volumeCtrl.getVolume() <= 0.005;
+		const nextState = muted ? "1" : "0";
+		if (this.muteBtn.dataset.ivpMuted !== nextState) {
+			this.muteBtn.dataset.ivpMuted = nextState;
+			setButtonIcon(this.muteBtn, muted ? "volumeOff" : "volumeOn", 18);
+			this.muteBtn.classList.toggle("ivp-active", muted);
+		}
+	}
+
 	private updateProgressUI(): void {
 		const current = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
 		const duration = Number.isFinite(this.video.duration) && this.video.duration > 0 ? this.video.duration : 0;
@@ -1539,20 +1612,22 @@ export class InlineVideoPlayer {
 	}
 
 	private renderProgress(current: number, duration: number): void {
-		const pct = duration > 0 ? clamp((current / duration) * 100, 0, 100) : 0;
+		const ratio = duration > 0 ? clamp(current / duration, 0, 1) : 0;
+		const pct = ratio * 100;
 		if (this.seekFillEl) {
-			this.seekFillEl.style.width = `${pct}%`;
+			this.seekFillEl.style.transform = `scaleX(${ratio})`;
 		}
 		if (this.seekThumbEl) {
 			this.seekThumbEl.style.left = `${pct}%`;
 		}
-		if (this.seekTrackEl) {
-			this.seekTrackEl.setAttribute("aria-valuenow", String(Math.round(pct)));
-		}
-		if (this.currentTimeLabel) {
+		const currentSec = Math.floor(current);
+		if (this.currentTimeLabel && currentSec !== this.lastRenderedCurrentSec) {
+			this.lastRenderedCurrentSec = currentSec;
 			this.currentTimeLabel.textContent = formatTime(current);
 		}
-		if (this.durationLabel) {
+		const durationSec = Math.floor(duration);
+		if (this.durationLabel && durationSec !== this.lastRenderedDurationSec) {
+			this.lastRenderedDurationSec = durationSec;
 			this.durationLabel.textContent = formatTime(duration);
 		}
 	}
@@ -1563,12 +1638,12 @@ export class InlineVideoPlayer {
 		}
 		const duration = this.video.duration;
 		if (!Number.isFinite(duration) || duration <= 0 || this.video.buffered.length === 0) {
-			this.seekBufferedEl.style.width = "0%";
+			this.seekBufferedEl.style.transform = "scaleX(0)";
 			return;
 		}
 		const end = this.video.buffered.end(this.video.buffered.length - 1);
-		const pct = clamp((end / duration) * 100, 0, 100);
-		this.seekBufferedEl.style.width = `${pct}%`;
+		const ratio = clamp(end / duration, 0, 1);
+		this.seekBufferedEl.style.transform = `scaleX(${ratio})`;
 	}
 
 	private teardownCustomUI(): void {
@@ -1625,6 +1700,8 @@ export class InlineVideoPlayer {
 		this.seekThumbEl = null;
 		this.toastEl = null;
 		this.errorEl = null;
+		this.lastRenderedCurrentSec = -1;
+		this.lastRenderedDurationSec = -1;
 	}
 
 	destroy(): void {
@@ -1633,6 +1710,7 @@ export class InlineVideoPlayer {
 		}
 		this.destroyed = true;
 		this.teardownCustomUI();
+		this.volumeCtrl.destroy();
 
 		for (const fn of this.cleanups) {
 			fn();

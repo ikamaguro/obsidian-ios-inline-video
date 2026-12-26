@@ -48,7 +48,7 @@ export class InlineVideoSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("倍速時に音程を維持（ピッチ補正）")
 			.setDesc(
-				"オフ（推奨）にすると iPhone で倍速へ切り替えた際のカクつきを抑えられます。オンにすると声の高さを保ちますが切替時に一瞬引っかかることがあります。"
+				"オン（推奨・iOS標準）にすると倍速時も声の高さを維持します。オフにすると音程は高くなりますが音声処理が簡略化されます。"
 			)
 			.addToggle((toggle) =>
 				toggle.setValue(this.plugin.settings.preservePitch).onChange(async (value) => {
@@ -59,17 +59,20 @@ export class InlineVideoSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName("ギャラリーサムネイルの抽出位置")
-			.setDesc("video-gallery 一覧で動画のどの時点の映像をサムネイルにするか指定します（最序盤を避けると判別しやすくなります）。")
+			.setDesc(
+				"video-gallery 一覧で表示するサムネイルの時点を選びます。容量が大きい動画では「最速・冒頭フレーム」が最も高速に表示されます（途中地点は読み込みに時間がかかります）。"
+			)
 			.addDropdown((dropdown) =>
 				dropdown
-					.addOption("10%", "動画の 10% 地点")
-					.addOption("20%", "動画の 20% 地点")
-					.addOption("25%", "動画の 25% 地点（推奨）")
-					.addOption("35%", "動画の 35% 地点")
-					.addOption("50%", "動画の中間（50%）")
+					.addOption("0s", "最速・冒頭フレーム（推奨）")
 					.addOption("3s", "開始 3 秒")
 					.addOption("5s", "開始 5 秒")
 					.addOption("10s", "開始 10 秒")
+					.addOption("10%", "動画の 10% 地点")
+					.addOption("20%", "動画の 20% 地点")
+					.addOption("25%", "動画の 25% 地点")
+					.addOption("35%", "動画の 35% 地点")
+					.addOption("50%", "動画の中間（50%）")
 					.setValue(this.plugin.settings.galleryThumbPosition)
 					.onChange(async (value) => {
 						this.plugin.settings.galleryThumbPosition = value;

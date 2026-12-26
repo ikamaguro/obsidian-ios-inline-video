@@ -1,12 +1,15 @@
 import { clamp } from "./utils";
 
 interface AudioGraph {
-	ctx: AudioContext;
 	source: MediaElementAudioSourceNode;
 	gain: GainNode;
+	connected: boolean;
 }
 
 const audioGraphs = new WeakMap<HTMLVideoElement, AudioGraph>();
+
+let sharedAudioContext: AudioContext | null = null;
+let activeGraphCount = 0;
 
 type AudioContextCtor = typeof AudioContext;
 
@@ -33,9 +36,37 @@ function ensurePlaybackAudioSession(): void {
 	}
 }
 
+function getOrCreateSharedAudioContext(): AudioContext | null {
+	if (sharedAudioContext && sharedAudioContext.state !== "closed") {
+		return sharedAudioContext;
+	}
+	const Ctor = getAudioContextCtor();
+	if (!Ctor) {
+		return null;
+	}
+	try {
+		ensurePlaybackAudioSession();
+		// Use "playback" latencyHint on iOS to maximize buffer stability and reduce audio crackle/drift
+		sharedAudioContext = new Ctor({ latencyHint: "playback" });
+		return sharedAudioContext;
+	} catch {
+		try {
+			sharedAudioContext = new Ctor();
+			return sharedAudioContext;
+		} catch {
+			return null;
+		}
+	}
+}
+
 /**
- * Controls video volume cross-platform including iPhone (iOS WKWebView),
- * where HTMLVideoElement.volume is read-only and requires Web Audio GainNode.
+ * Controls video volume cross-platform including iPhone (iOS WKWebView).
+ *
+ * IMPORTANT FOR iOS A/V SYNC:
+ * On iOS WebKit, calling `createMediaElementSource(video)` detaches audio from AVPlayer's
+ * native hardware A/V sync clock and can introduce latency/drift during 2x playback.
+ * Therefore we keep playback on native AVPlayer audio at 100% and muted (0%), and ONLY
+ * attach a shared playback-buffered GainNode when an intermediate volume (1%–98%) is requested.
  */
 export class VideoVolumeController {
 	private video: HTMLVideoElement;
@@ -58,40 +89,45 @@ export class VideoVolumeController {
 		return this.level;
 	}
 
-	/**
-	 * Lazily connects a Web Audio GainNode graph to the <video> element inside a user gesture.
-	 * Safe to call repeatedly: reuses any existing graph for the same HTMLVideoElement.
-	 */
 	private ensureAudioGraph(): AudioGraph | null {
 		if (this.webAudioFailed) {
 			return null;
 		}
-		const existing = audioGraphs.get(this.video);
-		if (existing) {
-			if (existing.ctx.state === "suspended") {
-				existing.ctx.resume().catch(() => {});
-			}
-			return existing;
-		}
-
-		const Ctor = getAudioContextCtor();
-		if (!Ctor) {
+		const ctx = getOrCreateSharedAudioContext();
+		if (!ctx) {
 			this.webAudioFailed = true;
 			return null;
 		}
 
+		const existing = audioGraphs.get(this.video);
+		if (existing) {
+			if (!existing.connected) {
+				try {
+					existing.source.connect(existing.gain);
+					existing.gain.connect(ctx.destination);
+					existing.connected = true;
+					activeGraphCount++;
+				} catch {
+					// Ignore
+				}
+			}
+			if (ctx.state === "suspended") {
+				ctx.resume().catch(() => {});
+			}
+			return existing;
+		}
+
 		try {
-			ensurePlaybackAudioSession();
-			const ctx = new Ctor();
 			const source = ctx.createMediaElementSource(this.video);
 			const gain = ctx.createGain();
 			gain.gain.value = this.level;
 			source.connect(gain);
 			gain.connect(ctx.destination);
+			activeGraphCount++;
 			if (ctx.state === "suspended") {
 				ctx.resume().catch(() => {});
 			}
-			const graph: AudioGraph = { ctx, source, gain };
+			const graph: AudioGraph = { source, gain, connected: true };
 			audioGraphs.set(this.video, graph);
 			return graph;
 		} catch {
@@ -120,12 +156,15 @@ export class VideoVolumeController {
 			// Ignore read-only volume errors
 		}
 
-		// Works on iPhone / iOS WKWebView via GainNode
-		if (useWebAudio) {
+		// Only attach Web Audio on iOS if an existing graph is already attached OR an intermediate
+		// volume (1%–98%) is requested. Keeping 100% and 0% on native AVPlayer preserves tight A/V sync.
+		const alreadyAttached = audioGraphs.has(this.video);
+		const needsWebAudioGain = alreadyAttached || (useWebAudio && clamped > 0.005 && clamped < 0.99);
+		if (needsWebAudioGain) {
 			const graph = this.ensureAudioGraph();
-			if (graph) {
+			if (graph && sharedAudioContext) {
 				try {
-					graph.gain.gain.setTargetAtTime(clamped, graph.ctx.currentTime, 0.015);
+					graph.gain.gain.setTargetAtTime(clamped, sharedAudioContext.currentTime, 0.015);
 				} catch {
 					graph.gain.gain.value = clamped;
 				}
@@ -144,9 +183,9 @@ export class VideoVolumeController {
 		}
 		this.video.muted = true;
 		const existing = audioGraphs.get(this.video);
-		if (existing) {
+		if (existing && sharedAudioContext) {
 			try {
-				existing.gain.gain.setTargetAtTime(0, existing.ctx.currentTime, 0.015);
+				existing.gain.gain.setTargetAtTime(0, sharedAudioContext.currentTime, 0.015);
 			} catch {
 				existing.gain.gain.value = 0;
 			}
@@ -155,9 +194,25 @@ export class VideoVolumeController {
 	}
 
 	resumeIfNeeded(): void {
+		if (audioGraphs.has(this.video) && sharedAudioContext && sharedAudioContext.state === "suspended") {
+			sharedAudioContext.resume().catch(() => {});
+		}
+	}
+
+	destroy(): void {
 		const existing = audioGraphs.get(this.video);
-		if (existing && existing.ctx.state === "suspended") {
-			existing.ctx.resume().catch(() => {});
+		if (existing && existing.connected) {
+			try {
+				existing.source.disconnect();
+				existing.gain.disconnect();
+			} catch {
+				// Ignore
+			}
+			existing.connected = false;
+			activeGraphCount = Math.max(0, activeGraphCount - 1);
+			if (activeGraphCount === 0 && sharedAudioContext && sharedAudioContext.state === "running") {
+				sharedAudioContext.suspend().catch(() => {});
+			}
 		}
 	}
 }

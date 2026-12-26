@@ -1,10 +1,10 @@
 import { App, FuzzySuggestModal, MarkdownPostProcessorContext, TAbstractFile, TFile, TFolder } from "obsidian";
 import { InlineVideoPlayer } from "./player";
 import { InlineVideoSettings, VideoGalleryConfig } from "./types";
-import { isVideoExtension, parseVideoGalleryBlock, resolveThumbnailTime } from "./utils";
+import { applyFirstFrameFragment, isVideoExtension, parseVideoGalleryBlock, resolveThumbnailTime } from "./utils";
 
 const THUMB_MAX_DIM = 360;
-const THUMB_CAPTURE_TIMEOUT_MS = 8000;
+const THUMB_CAPTURE_TIMEOUT_MS = 6000;
 const MAX_CONCURRENT_CAPTURES = 2;
 
 const thumbnailCache = new Map<string, string>();
@@ -19,6 +19,28 @@ interface CaptureJob {
 class ThumbnailQueue {
 	private queue: CaptureJob[] = [];
 	private active = 0;
+	private paused = false;
+	private activeAborters = new Set<() => void>();
+
+	/**
+	 * Immediately pauses background thumbnail decoding and aborts in-flight captures
+	 * so fullscreen playback gets 100% of iPhone's hardware decoders and Capacitor file I/O.
+	 */
+	pauseAndAbortActive(): void {
+		this.paused = true;
+		for (const abort of Array.from(this.activeAborters)) {
+			abort();
+		}
+		this.activeAborters.clear();
+	}
+
+	resume(): void {
+		if (!this.paused) {
+			return;
+		}
+		this.paused = false;
+		this.pump();
+	}
 
 	enqueue(cacheKey: string, resourceUrl: string, thumbPosition: string): Promise<string | null> {
 		const cached = thumbnailCache.get(cacheKey);
@@ -32,7 +54,10 @@ class ThumbnailQueue {
 	}
 
 	private pump(): void {
-		while (this.active < MAX_CONCURRENT_CAPTURES && this.queue.length > 0) {
+		if (this.paused) {
+			return;
+		}
+		while (!this.paused && this.active < MAX_CONCURRENT_CAPTURES && this.queue.length > 0) {
 			const job = this.queue.shift();
 			if (!job) {
 				return;
@@ -44,11 +69,16 @@ class ThumbnailQueue {
 			}
 			this.active++;
 			this.captureFrame(job.resourceUrl, job.thumbPosition)
-				.then((dataUrl) => {
-					if (dataUrl) {
-						thumbnailCache.set(job.cacheKey, dataUrl);
+				.then((result) => {
+					if (result.aborted) {
+						// Re-queue at front so it finishes right after fullscreen closes
+						this.queue.unshift(job);
+						return;
 					}
-					job.resolve(dataUrl);
+					if (result.dataUrl) {
+						thumbnailCache.set(job.cacheKey, result.dataUrl);
+					}
+					job.resolve(result.dataUrl);
 				})
 				.catch(() => {
 					job.resolve(null);
@@ -60,28 +90,35 @@ class ThumbnailQueue {
 		}
 	}
 
-	private captureFrame(resourceUrl: string, thumbPosition: string): Promise<string | null> {
+	private isFastStartSpec(spec: string): boolean {
+		const normalized = (spec || "").trim().toLowerCase();
+		return normalized === "" || normalized === "0" || normalized === "0s" || normalized === "start";
+	}
+
+	private captureFrame(
+		resourceUrl: string,
+		thumbPosition: string
+	): Promise<{ dataUrl: string | null; aborted: boolean }> {
 		return new Promise((resolve) => {
 			const video = document.createElement("video");
 			video.muted = true;
 			video.playsInline = true;
 			video.setAttribute("playsinline", "");
 			video.setAttribute("webkit-playsinline", "");
-			video.preload = "auto";
+			video.preload = "metadata";
 
+			const fastStart = this.isFastStartSpec(thumbPosition);
 			let settled = false;
 			let seekStarted = false;
 			let timer: number | null = null;
 
-			const finish = (result: string | null) => {
-				if (settled) {
-					return;
-				}
-				settled = true;
+			const cleanup = () => {
 				if (timer !== null) {
 					window.clearTimeout(timer);
 					timer = null;
 				}
+				this.activeAborters.delete(abort);
+				video.removeEventListener("loadeddata", onLoadedData);
 				video.removeEventListener("loadedmetadata", onMetadata);
 				video.removeEventListener("seeked", onSeeked);
 				video.removeEventListener("error", onError);
@@ -92,8 +129,19 @@ class ThumbnailQueue {
 				} catch {
 					// Ignore release errors
 				}
-				resolve(result);
 			};
+
+			const finish = (dataUrl: string | null, aborted = false) => {
+				if (settled) {
+					return;
+				}
+				settled = true;
+				cleanup();
+				resolve({ dataUrl, aborted });
+			};
+
+			const abort = () => finish(null, true);
+			this.activeAborters.add(abort);
 
 			const onError = () => finish(null);
 
@@ -104,7 +152,6 @@ class ThumbnailQueue {
 					finish(null);
 					return;
 				}
-
 				try {
 					const scale = Math.min(1, THUMB_MAX_DIM / Math.max(vw, vh));
 					const cw = Math.max(1, Math.round(vw * scale));
@@ -125,13 +172,22 @@ class ThumbnailQueue {
 				}
 			};
 
+			const onLoadedData = () => {
+				if (fastStart) {
+					drawCurrentFrame();
+				}
+			};
+
 			const onSeeked = () => {
-				// Wait 1 animation frame on iOS WebKit so the decoded target frame is ready for drawImage
-				window.requestAnimationFrame(() => drawCurrentFrame());
+				if (fastStart) {
+					drawCurrentFrame();
+				} else {
+					window.requestAnimationFrame(() => drawCurrentFrame());
+				}
 			};
 
 			const onMetadata = () => {
-				if (seekStarted) {
+				if (fastStart || seekStarted) {
 					return;
 				}
 				seekStarted = true;
@@ -144,16 +200,32 @@ class ThumbnailQueue {
 			};
 
 			timer = window.setTimeout(() => finish(null), THUMB_CAPTURE_TIMEOUT_MS);
-			video.addEventListener("loadedmetadata", onMetadata, { once: true });
-			video.addEventListener("seeked", onSeeked, { once: true });
-			video.addEventListener("error", onError, { once: true });
-			video.src = resourceUrl;
+			if (fastStart) {
+				// Fast path (same as v1.3.0): decode first keyframe immediately without mid-file byte-range seek
+				video.addEventListener("loadeddata", onLoadedData, { once: true });
+				video.addEventListener("seeked", onSeeked, { once: true });
+				video.addEventListener("error", onError, { once: true });
+				video.src = applyFirstFrameFragment(resourceUrl);
+			} else {
+				video.addEventListener("loadedmetadata", onMetadata, { once: true });
+				video.addEventListener("seeked", onSeeked, { once: true });
+				video.addEventListener("error", onError, { once: true });
+				video.src = resourceUrl;
+			}
 			video.load();
 		});
 	}
 }
 
 const sharedThumbQueue = new ThumbnailQueue();
+
+export function pauseGalleryThumbnails(): void {
+	sharedThumbQueue.pauseAndAbortActive();
+}
+
+export function resumeGalleryThumbnails(): void {
+	sharedThumbQueue.resume();
+}
 
 function collectFolderVideos(folder: TFolder, recursive: boolean, out: TFile[]): void {
 	for (const child of folder.children) {
@@ -180,7 +252,6 @@ function resolveGalleryFiles(
 		}
 	};
 
-	// 1. Explicit files specified in block
 	for (const ref of config.files) {
 		const dest = app.metadataCache.getFirstLinkpathDest(ref, sourcePath);
 		if (dest instanceof TFile) {
@@ -193,7 +264,6 @@ function resolveGalleryFiles(
 		}
 	}
 
-	// 2. Folder specified (or default to current note's folder when neither folder nor files given)
 	let folderSpec = config.folder;
 	if (!folderSpec && config.files.length === 0) {
 		folderSpec = ".";
@@ -230,7 +300,6 @@ function resolveGalleryFiles(
 		}
 	}
 
-	// Sort videos
 	const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 	results.sort((a, b) => {
 		switch (config.sort) {
@@ -280,7 +349,7 @@ export function renderVideoGalleryBlock(
 	const grid = root.createDiv({ cls: "ivp-gallery-grid" });
 	grid.style.setProperty("--ivp-gallery-cols", String(config.columns));
 
-	const thumbPosition = config.thumbPosition ?? getSettings().galleryThumbPosition ?? "25%";
+	const thumbPosition = config.thumbPosition ?? getSettings().galleryThumbPosition ?? "0s";
 
 	const loadItemThumb = (file: TFile, thumbBox: HTMLElement) => {
 		if (thumbBox.dataset.ivpThumbLoaded === "true") {
@@ -307,9 +376,7 @@ export function renderVideoGalleryBlock(
 				});
 				img.loading = "lazy";
 			} else {
-				// Graceful fallback when canvas extraction isn't available
-				const fallbackSec = resolveThumbnailTime(0, thumbPosition);
-				const fallbackSrc = resourceUrl.includes("#") ? resourceUrl : `${resourceUrl}#t=${fallbackSec}`;
+				const fallbackSrc = applyFirstFrameFragment(resourceUrl);
 				const fallbackVideo = thumbBox.createEl("video", {
 					cls: "ivp-gallery-thumb-video",
 					attr: {
@@ -366,7 +433,6 @@ export function renderVideoGalleryBlock(
 			loadItemThumb(file, thumbBox);
 		}
 
-		// Tap vs scroll guard
 		let startX = 0;
 		let startY = 0;
 		let moved = false;
@@ -409,12 +475,16 @@ export function renderVideoGalleryBlock(
 }
 
 /**
- * Creates a single on-demand <video> + InlineVideoPlayer for a tapped gallery item,
- * launches it directly into fullscreen playback, and disposes the decoder cleanly on close.
+ * Launches a tapped gallery video directly into fullscreen playback while pausing
+ * background thumbnail decoding so iPhone decoders & Capacitor I/O are 100% dedicated to playback.
  */
 function launchGalleryVideoFullscreen(app: App, file: TFile, settings: InlineVideoSettings): void {
+	pauseGalleryThumbnails();
+
 	const tempHost = document.createElement("div");
-	tempHost.style.display = "none";
+	tempHost.style.position = "fixed";
+	tempHost.style.opacity = "0";
+	tempHost.style.pointerEvents = "none";
 	document.body.appendChild(tempHost);
 
 	const resourceUrl = app.vault.getResourcePath(file);
@@ -424,7 +494,7 @@ function launchGalleryVideoFullscreen(app: App, file: TFile, settings: InlineVid
 	video.setAttribute("playsinline", "");
 	video.setAttribute("webkit-playsinline", "");
 	video.setAttribute("x-webkit-playsinline", "");
-	video.setAttribute("preload", "auto");
+	video.setAttribute("preload", "metadata");
 	video.dataset.ivpLocal = "true";
 	video.dataset.ivpSkip = "true";
 	tempHost.appendChild(video);
@@ -446,6 +516,7 @@ function launchGalleryVideoFullscreen(app: App, file: TFile, settings: InlineVid
 			// Ignore
 		}
 		tempHost.remove();
+		resumeGalleryThumbnails();
 	});
 }
 
@@ -482,7 +553,6 @@ export class VideoFolderSuggestModal extends FuzzySuggestModal<TFolder> {
 		};
 		walk(this.app.vault.getRoot());
 
-		// Show folders containing videos first
 		folders.sort((a, b) => {
 			const diff = (this.counts.get(b.path) ?? 0) - (this.counts.get(a.path) ?? 0);
 			if (diff !== 0) {

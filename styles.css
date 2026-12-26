@@ -305,9 +305,12 @@ video.ivp-constrained {
 	top: 0;
 	left: 0;
 	bottom: 0;
-	width: 0%;
+	width: 100%;
 	border-radius: 999px;
 	background: rgba(255, 255, 255, 0.42);
+	transform-origin: left center;
+	transform: scaleX(0);
+	will-change: transform;
 	pointer-events: none;
 }
 
@@ -316,9 +319,12 @@ video.ivp-constrained {
 	top: 0;
 	left: 0;
 	bottom: 0;
-	width: 0%;
+	width: 100%;
 	border-radius: 999px;
 	background: var(--interactive-accent, #7c3aed);
+	transform-origin: left center;
+	transform: scaleX(0);
+	will-change: transform;
 	pointer-events: none;
 }
 
@@ -509,6 +515,9 @@ video.ivp-constrained {
 	max-width: 100%;
 	max-height: 100% !important;
 	object-fit: contain;
+	transform: translateZ(0);
+	backface-visibility: hidden;
+	-webkit-backface-visibility: hidden;
 }
 
 /* Portrait Mode: Controls sit strictly BELOW the video frame */

@@ -1,6 +1,12 @@
 import { Editor, MarkdownPostProcessorContext, Notice, Plugin, TFile } from "obsidian";
-import { renderVideoGalleryBlock, VideoFolderSuggestModal } from "./gallery";
+import {
+	pauseGalleryThumbnails,
+	renderVideoGalleryBlock,
+	resumeGalleryThumbnails,
+	VideoFolderSuggestModal,
+} from "./gallery";
 import { InlineVideoManager } from "./manager";
+import { onFullscreenStateChange } from "./player";
 import { InlineVideoSettingTab } from "./settings";
 import { DEFAULT_SETTINGS, InlineVideoSettings } from "./types";
 import { applyFirstFrameFragment, parseInlineVideoBlock } from "./utils";
@@ -8,9 +14,18 @@ import { applyFirstFrameFragment, parseInlineVideoBlock } from "./utils";
 export default class IOSInlineVideoPlugin extends Plugin {
 	settings: InlineVideoSettings = { ...DEFAULT_SETTINGS };
 	private manager!: InlineVideoManager;
+	private unsubscribeFullscreen: (() => void) | null = null;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
+
+		this.unsubscribeFullscreen = onFullscreenStateChange((active) => {
+			if (active) {
+				pauseGalleryThumbnails();
+			} else {
+				resumeGalleryThumbnails();
+			}
+		});
 
 		this.manager = new InlineVideoManager(this.app, this.settings);
 		this.manager.start(document.body);
@@ -155,6 +170,8 @@ export default class IOSInlineVideoPlugin extends Plugin {
 	}
 
 	onunload(): void {
+		this.unsubscribeFullscreen?.();
+		this.unsubscribeFullscreen = null;
 		this.manager?.destroy();
 	}
 

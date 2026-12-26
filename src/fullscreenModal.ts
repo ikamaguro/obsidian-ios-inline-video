@@ -4,7 +4,8 @@ import { App, Modal } from "obsidian";
  * Uses Obsidian's official Modal lifecycle so Obsidian 1.16+ Mobile's Native Interface
  * reads our opaque black `.modal-bg` and dims/covers native iOS floating buttons (`+`,
  * navbar, sidebar button) completely instead of letting them float above the player.
- * Also hides every Obsidian-injected close button or sibling chrome inside the modal.
+ * Also hides every Obsidian-injected close button or sibling chrome inside the modal
+ * WITHOUT observing contentEl subtree mutations during playback.
  */
 export class FullscreenVideoModal extends Modal {
 	private onOpenHost: (contentEl: HTMLElement, containerEl: HTMLElement) => void;
@@ -23,6 +24,10 @@ export class FullscreenVideoModal extends Modal {
 	}
 
 	private hideElement(el: HTMLElement): void {
+		if (el.dataset.ivpHiddenChrome === "true") {
+			return;
+		}
+		el.dataset.ivpHiddenChrome = "true";
 		el.style.setProperty("display", "none", "important");
 		el.style.setProperty("visibility", "hidden", "important");
 		el.style.setProperty("opacity", "0", "important");
@@ -30,7 +35,7 @@ export class FullscreenVideoModal extends Modal {
 	}
 
 	private stripAllModalChrome(): void {
-		// Hide every direct child of modalEl other than our contentEl (catches any close X / header regardless of class)
+		// Hide every direct child of modalEl other than our contentEl
 		for (const child of Array.from(this.modalEl.children)) {
 			if (child !== this.contentEl && child instanceof HTMLElement) {
 				this.hideElement(child);
@@ -47,16 +52,6 @@ export class FullscreenVideoModal extends Modal {
 				this.hideElement(child);
 			}
 		}
-
-		// Also strip any close-button class or aria-label inside containerEl outside contentEl
-		const closeCandidates = this.containerEl.querySelectorAll<HTMLElement>(
-			".modal-close-button, .modal-header, .modal-title, .modal-nav-action, [aria-label='Close'], [aria-label='閉じる']"
-		);
-		for (const el of Array.from(closeCandidates)) {
-			if (!this.contentEl.contains(el)) {
-				this.hideElement(el);
-			}
-		}
 	}
 
 	onOpen(): void {
@@ -67,15 +62,14 @@ export class FullscreenVideoModal extends Modal {
 
 		this.stripAllModalChrome();
 
-		// Watch for any asynchronously injected close buttons while the modal is open
+		// Observe ONLY direct children (subtree: false) of containerEl and modalEl so
+		// playback time/progress updates inside contentEl NEVER trigger the observer.
 		if (typeof MutationObserver !== "undefined") {
 			this.chromeObserver = new MutationObserver(() => {
 				this.stripAllModalChrome();
 			});
-			this.chromeObserver.observe(this.containerEl, {
-				childList: true,
-				subtree: true,
-			});
+			this.chromeObserver.observe(this.containerEl, { childList: true, subtree: false });
+			this.chromeObserver.observe(this.modalEl, { childList: true, subtree: false });
 		}
 
 		const win = this.containerEl.ownerDocument?.defaultView ?? window;

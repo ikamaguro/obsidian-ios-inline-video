@@ -1,6 +1,15 @@
+import { App } from "obsidian";
+import { FullscreenVideoModal } from "./fullscreenModal";
 import { setButtonIcon } from "./icons";
 import { InlineVideoSettings } from "./types";
-import { applyFirstFrameFragment, clamp, formatTime, nextPlaybackRate } from "./utils";
+import {
+	applyFirstFrameFragment,
+	clamp,
+	formatTime,
+	mapSeekBarRatio,
+	mapStageGestureCoords,
+	nextPlaybackRate,
+} from "./utils";
 import { VideoVolumeController } from "./volume";
 
 export interface PlayerOverrides {
@@ -17,9 +26,13 @@ const DOUBLE_TAP_WINDOW_MS = 240;
 const LONG_PRESS_DELAY_MS = 300;
 const MOVE_CANCEL_THRESHOLD_PX = 12;
 const VOLUME_SLIDE_THRESHOLD_PX = 10;
-const LEFT_VOLUME_ZONE_RATIO = 0.4;
+const DISMISS_SWIPE_START_PX = 14;
+const DISMISS_SWIPE_THRESHOLD_PX = 70;
+const DISMISS_FLICK_THRESHOLD_PX = 35;
+const DISMISS_FLICK_MAX_MS = 280;
 
-type StageGestureMode = "idle" | "longpress" | "volume";
+type StageGestureMode = "idle" | "longpress" | "volume" | "dismiss";
+type OrientationMode = "portrait" | "landscape";
 
 /**
  * Applies all required iOS WebKit / WKWebView inline playback attributes
@@ -78,6 +91,7 @@ export function enforceInlineAttributes(
 
 export class InlineVideoPlayer {
 	readonly video: HTMLVideoElement;
+	private app: App;
 	private settings: InlineVideoSettings;
 	private overrides: PlayerOverrides;
 	private onPlayCallback?: (player: InlineVideoPlayer) => void;
@@ -90,15 +104,13 @@ export class InlineVideoPlayer {
 	private controlsEl: HTMLDivElement | null = null;
 	private thumbBadgeEl: HTMLDivElement | null = null;
 	private speedPillEl: HTMLDivElement | null = null;
-	private volumeHudEl: HTMLDivElement | null = null;
-	private volumeHudIconEl: HTMLDivElement | null = null;
-	private volumeHudFillEl: HTMLDivElement | null = null;
-	private volumeHudPctEl: HTMLDivElement | null = null;
+	private volumeBarEl: HTMLDivElement | null = null;
+	private volumeBarFillEl: HTMLDivElement | null = null;
 	private playBtn: HTMLButtonElement | null = null;
 	private skipBackBtn: HTMLButtonElement | null = null;
 	private skipFwdBtn: HTMLButtonElement | null = null;
 	private muteBtn: HTMLButtonElement | null = null;
-	private loopBtn: HTMLButtonElement | null = null;
+	private orientationBtn: HTMLButtonElement | null = null;
 	private speedBtn: HTMLButtonElement | null = null;
 	private expandBtn: HTMLButtonElement | null = null;
 	private timeLabel: HTMLSpanElement | null = null;
@@ -109,9 +121,12 @@ export class InlineVideoPlayer {
 	private toastEl: HTMLDivElement | null = null;
 	private errorEl: HTMLDivElement | null = null;
 
-	// Fullscreen (in-app theater) state
+	// Fullscreen (Obsidian Modal) state
 	private isTheater = false;
-	private theaterBackdropEl: HTMLDivElement | null = null;
+	private orientationMode: OrientationMode = "portrait";
+	private modal: FullscreenVideoModal | null = null;
+	private modalContainerEl: HTMLElement | null = null;
+	private rotatorEl: HTMLDivElement | null = null;
 	private theaterPlaceholder: Comment | null = null;
 	private theaterCleanups: Array<() => void> = [];
 
@@ -129,8 +144,10 @@ export class InlineVideoPlayer {
 	private gestureMode: StageGestureMode = "idle";
 	private pointerStartX = 0;
 	private pointerStartY = 0;
-	private pointerStartedInLeftZone = false;
+	private pointerStartTime = 0;
+	private pointerStartedInLeftHalf = false;
 	private volumeSlideStartLevel = 1;
+	private dismissLastVdy = 0;
 	private preLongPressRate = 1;
 	private suppressNextClickUntil = 0;
 
@@ -149,11 +166,13 @@ export class InlineVideoPlayer {
 	private uiCleanups: Array<() => void> = [];
 
 	constructor(
+		app: App,
 		video: HTMLVideoElement,
 		settings: InlineVideoSettings,
 		overrides: PlayerOverrides = {},
 		onPlayCallback?: (player: InlineVideoPlayer) => void
 	) {
+		this.app = app;
 		this.video = video;
 		this.settings = { ...settings };
 		this.overrides = overrides;
@@ -172,7 +191,7 @@ export class InlineVideoPlayer {
 	}
 
 	private applyDefaultsToVideo(): void {
-		const targetLoop = this.overrides.loop ?? this.settings.defaultLoop;
+		const targetLoop = this.overrides.loop ?? false;
 		const targetMuted = this.overrides.muted ?? this.settings.defaultMuted;
 		const targetRate = this.overrides.speed ?? this.settings.defaultPlaybackRate;
 
@@ -210,7 +229,6 @@ export class InlineVideoPlayer {
 		enforceInlineAttributes(this.video, this.settings, useCustom);
 
 		if (useCustom) {
-			// Outside fullscreen, keep videos paused (thumbnail only)
 			if (!this.isTheater && !this.video.paused) {
 				this.video.pause();
 			}
@@ -233,8 +251,21 @@ export class InlineVideoPlayer {
 		}
 	}
 
-	private isPortraitViewport(): boolean {
-		return window.innerHeight >= window.innerWidth;
+	private getActiveWindow(): Window {
+		return this.modalContainerEl?.ownerDocument?.defaultView ?? this.video.ownerDocument?.defaultView ?? window;
+	}
+
+	private isPhysicalPortrait(): boolean {
+		const win = this.getActiveWindow();
+		return win.innerHeight >= win.innerWidth;
+	}
+
+	private isCssRotatedLandscape(): boolean {
+		return this.isTheater && this.orientationMode === "landscape" && this.isPhysicalPortrait();
+	}
+
+	private isPortraitLayout(): boolean {
+		return this.orientationMode === "portrait";
 	}
 
 	private addCleanup(
@@ -250,7 +281,6 @@ export class InlineVideoPlayer {
 
 	private bindVideoEvents(): void {
 		const onPlay = () => {
-			// In custom mode, playback only occurs inside fullscreen mode
 			if (this.settings.controlMode === "custom" && !this.isTheater) {
 				this.video.pause();
 				return;
@@ -357,7 +387,6 @@ export class InlineVideoPlayer {
 		const stage = document.createElement("div");
 		stage.className = "ivp-stage";
 
-		// Move original <video> into stage without recreating it
 		parent.insertBefore(wrapper, this.video);
 		stage.appendChild(this.video);
 		this.video.classList.add("ivp-video");
@@ -375,29 +404,15 @@ export class InlineVideoPlayer {
 		speedPill.setAttribute("aria-live", "polite");
 		stage.appendChild(speedPill);
 
-		// Vertical Volume HUD shown while sliding on the left side of fullscreen stage
-		const volumeHud = document.createElement("div");
-		volumeHud.className = "ivp-volume-hud";
-		volumeHud.setAttribute("aria-live", "polite");
+		// Minimal single-bar Volume indicator on the left side (no icon, no % number)
+		const volumeBar = document.createElement("div");
+		volumeBar.className = "ivp-volume-bar";
+		volumeBar.setAttribute("aria-hidden", "true");
 
-		const volumeHudIcon = document.createElement("div");
-		volumeHudIcon.className = "ivp-volume-hud-icon";
-		setButtonIcon(volumeHudIcon, "volumeOn", 18);
-
-		const volumeTrack = document.createElement("div");
-		volumeTrack.className = "ivp-volume-hud-track";
-		const volumeFill = document.createElement("div");
-		volumeFill.className = "ivp-volume-hud-fill";
-		volumeTrack.appendChild(volumeFill);
-
-		const volumePct = document.createElement("div");
-		volumePct.className = "ivp-volume-hud-pct";
-		volumePct.textContent = "100%";
-
-		volumeHud.appendChild(volumeHudIcon);
-		volumeHud.appendChild(volumeTrack);
-		volumeHud.appendChild(volumePct);
-		stage.appendChild(volumeHud);
+		const volumeBarFill = document.createElement("div");
+		volumeBarFill.className = "ivp-volume-bar-fill";
+		volumeBar.appendChild(volumeBarFill);
+		stage.appendChild(volumeBar);
 
 		// Seek / action toast indicator
 		const toastEl = document.createElement("div");
@@ -471,12 +486,13 @@ export class InlineVideoPlayer {
 		speedBtn.setAttribute("aria-label", "再生速度");
 		speedBtn.textContent = "1x";
 
-		const loopBtn = this.createControlButton("loop", "ループ再生", 17);
+		// Portrait / Landscape orientation toggle (replaces loop button)
+		const orientationBtn = this.createControlButton("rotateLandscape", "横再生に切替", 18);
 		const muteBtn = this.createControlButton("volumeOn", "ミュート切替", 18);
 		const expandBtn = this.createControlButton("collapse", "全画面を閉じる", 17);
 
 		rightGroup.appendChild(speedBtn);
-		rightGroup.appendChild(loopBtn);
+		rightGroup.appendChild(orientationBtn);
 		rightGroup.appendChild(muteBtn);
 		rightGroup.appendChild(expandBtn);
 
@@ -490,15 +506,13 @@ export class InlineVideoPlayer {
 		this.controlsEl = controls;
 		this.thumbBadgeEl = thumbBadge;
 		this.speedPillEl = speedPill;
-		this.volumeHudEl = volumeHud;
-		this.volumeHudIconEl = volumeHudIcon;
-		this.volumeHudFillEl = volumeFill;
-		this.volumeHudPctEl = volumePct;
+		this.volumeBarEl = volumeBar;
+		this.volumeBarFillEl = volumeBarFill;
 		this.playBtn = playBtn;
 		this.skipBackBtn = skipBackBtn;
 		this.skipFwdBtn = skipFwdBtn;
 		this.muteBtn = muteBtn;
-		this.loopBtn = loopBtn;
+		this.orientationBtn = orientationBtn;
 		this.speedBtn = speedBtn;
 		this.expandBtn = expandBtn;
 		this.timeLabel = timeLabel;
@@ -540,7 +554,7 @@ export class InlineVideoPlayer {
 			!this.skipBackBtn ||
 			!this.skipFwdBtn ||
 			!this.muteBtn ||
-			!this.loopBtn ||
+			!this.orientationBtn ||
 			!this.speedBtn ||
 			!this.expandBtn ||
 			!this.seekTrackEl
@@ -548,7 +562,6 @@ export class InlineVideoPlayer {
 			return;
 		}
 
-		// Prevent taps inside the player from focusing CodeMirror / popping up iOS keyboard
 		for (const evtName of ["mousedown", "pointerdown", "touchstart", "click"]) {
 			this.addCleanup(
 				this.wrapperEl,
@@ -559,7 +572,6 @@ export class InlineVideoPlayer {
 			);
 		}
 
-		// Prevent iOS context menu / callout on long press
 		this.addCleanup(
 			this.stageEl,
 			"contextmenu",
@@ -572,12 +584,8 @@ export class InlineVideoPlayer {
 			this.uiCleanups
 		);
 
-		// Unified stage pointer gestures:
-		// - Outside fullscreen: tap opens fullscreen & plays (ignores scroll drags)
-		// - Inside fullscreen: left-side vertical slide adjusts volume, long-press speeds up playback
 		this.bindStageGestureEvents(this.stageEl);
 
-		// Stage click: thumbnail tap -> open fullscreen; fullscreen tap -> double-tap seek or toggle controls/play
 		this.addCleanup(
 			this.stageEl,
 			"click",
@@ -599,7 +607,6 @@ export class InlineVideoPlayer {
 			this.uiCleanups
 		);
 
-		// Keep controls alive while interacting with control bar
 		this.addCleanup(
 			this.controlsEl,
 			"click",
@@ -666,15 +673,12 @@ export class InlineVideoPlayer {
 		);
 
 		this.addCleanup(
-			this.loopBtn,
+			this.orientationBtn,
 			"click",
 			(e) => {
 				e.preventDefault();
 				e.stopPropagation();
-				this.video.loop = !this.video.loop;
-				this.showToast(this.video.loop ? "ループ ON" : "ループ OFF");
-				this.syncUI();
-				this.scheduleAutoHide();
+				this.toggleOrientationMode();
 			},
 			undefined,
 			this.uiCleanups
@@ -687,7 +691,7 @@ export class InlineVideoPlayer {
 				e.preventDefault();
 				e.stopPropagation();
 				const muted = this.volumeCtrl.toggleMute();
-				this.showToast(muted ? "ミュート" : `音量 ${Math.round(this.volumeCtrl.getVolume() * 100)}%`);
+				this.showToast(muted ? "ミュート" : "音声 ON");
 				this.syncUI();
 				this.scheduleAutoHide();
 			},
@@ -707,7 +711,6 @@ export class InlineVideoPlayer {
 			this.uiCleanups
 		);
 
-		// Touch & pointer scrubbing on seek bar
 		this.bindSeekBarEvents(this.seekTrackEl);
 	}
 
@@ -734,10 +737,19 @@ export class InlineVideoPlayer {
 				this.gestureMode = "idle";
 				this.pointerStartX = pe.clientX;
 				this.pointerStartY = pe.clientY;
+				this.pointerStartTime = Date.now();
+				this.dismissLastVdy = 0;
 
 				const rect = stageEl.getBoundingClientRect();
-				const relX = rect.width > 0 ? (pe.clientX - rect.left) / rect.width : 0.5;
-				this.pointerStartedInLeftZone = relX <= LEFT_VOLUME_ZONE_RATIO;
+				const mapped = mapStageGestureCoords(
+					pe.clientX,
+					pe.clientY,
+					pe.clientX,
+					pe.clientY,
+					rect,
+					this.isCssRotatedLandscape()
+				);
+				this.pointerStartedInLeftHalf = mapped.relX < 0.5;
 				this.volumeSlideStartLevel = this.volumeCtrl.getVolume();
 
 				this.clearLongPressTimer();
@@ -775,26 +787,49 @@ export class InlineVideoPlayer {
 					return;
 				}
 
-				const dx = pe.clientX - this.pointerStartX;
-				const dy = pe.clientY - this.pointerStartY;
-				const absDx = Math.abs(dx);
-				const absDy = Math.abs(dy);
+				const rect = stageEl.getBoundingClientRect();
+				const { vdx, vdy, visualHeight } = mapStageGestureCoords(
+					pe.clientX,
+					pe.clientY,
+					this.pointerStartX,
+					this.pointerStartY,
+					rect,
+					this.isCssRotatedLandscape()
+				);
+				const absVdx = Math.abs(vdx);
+				const absVdy = Math.abs(vdy);
 
 				if (this.gestureMode === "idle") {
-					if (Math.hypot(dx, dy) > MOVE_CANCEL_THRESHOLD_PX) {
+					if (Math.hypot(vdx, vdy) > MOVE_CANCEL_THRESHOLD_PX) {
 						this.clearLongPressTimer();
 					}
+
+					// Left half vertical slide -> volume adjustment
 					if (
-						this.pointerStartedInLeftZone &&
-						absDy >= VOLUME_SLIDE_THRESHOLD_PX &&
-						absDy > absDx * 1.15
+						this.pointerStartedInLeftHalf &&
+						absVdy >= VOLUME_SLIDE_THRESHOLD_PX &&
+						absVdy > absVdx * 1.15
 					) {
 						this.clearLongPressTimer();
 						this.gestureMode = "volume";
 						try {
 							stageEl.setPointerCapture(pe.pointerId);
 						} catch {
-							// Ignore if unsupported
+							// Ignore
+						}
+					}
+					// Right half downward swipe -> exit fullscreen
+					else if (
+						!this.pointerStartedInLeftHalf &&
+						vdy >= DISMISS_SWIPE_START_PX &&
+						vdy > absVdx * 1.15
+					) {
+						this.clearLongPressTimer();
+						this.gestureMode = "dismiss";
+						try {
+							stageEl.setPointerCapture(pe.pointerId);
+						} catch {
+							// Ignore
 						}
 					}
 				}
@@ -802,13 +837,20 @@ export class InlineVideoPlayer {
 				if (this.gestureMode === "volume") {
 					pe.preventDefault();
 					pe.stopPropagation();
-					const rect = stageEl.getBoundingClientRect();
-					const sensitivity = clamp(rect.height * 0.45, 160, 260);
-					// Sliding UP (negative dy) increases volume; sliding DOWN decreases volume
-					const nextVolume = clamp(this.volumeSlideStartLevel - dy / sensitivity, 0, 1);
+					const sensitivity = clamp(visualHeight * 0.45, 150, 260);
+					// Sliding UP (negative vdy) increases volume; sliding DOWN decreases volume
+					const nextVolume = clamp(this.volumeSlideStartLevel - vdy / sensitivity, 0, 1);
 					const applied = this.volumeCtrl.setVolume(nextVolume, true);
-					this.showVolumeHud(applied);
+					this.showVolumeBar(applied);
 					this.syncUI();
+				} else if (this.gestureMode === "dismiss") {
+					pe.preventDefault();
+					pe.stopPropagation();
+					this.dismissLastVdy = Math.max(0, vdy);
+					const offset = clamp(this.dismissLastVdy * 0.45, 0, 120);
+					const opacity = 1 - clamp(this.dismissLastVdy / 420, 0, 0.45);
+					stageEl.style.transform = `translateY(${offset}px)`;
+					stageEl.style.opacity = String(opacity);
 				}
 			},
 			undefined,
@@ -829,8 +871,12 @@ export class InlineVideoPlayer {
 
 			this.clearLongPressTimer();
 			const endedMode = this.gestureMode;
+			const elapsedMs = Date.now() - this.pointerStartTime;
+			const finalDismissVdy = this.dismissLastVdy;
+
 			this.gestureMode = "idle";
 			this.activeStagePointerId = null;
+			this.dismissLastVdy = 0;
 
 			try {
 				if (stageEl.hasPointerCapture(pe.pointerId)) {
@@ -844,15 +890,25 @@ export class InlineVideoPlayer {
 				this.endLongPressSpeed(true);
 				this.suppressNextClickUntil = Date.now() + 350;
 			} else if (endedMode === "volume") {
-				this.scheduleHideVolumeHud();
+				this.scheduleHideVolumeBar();
 				this.suppressNextClickUntil = Date.now() + 350;
+			} else if (endedMode === "dismiss") {
+				stageEl.style.transform = "";
+				stageEl.style.opacity = "";
+				this.suppressNextClickUntil = Date.now() + 350;
+				const shouldClose =
+					finalDismissVdy >= DISMISS_SWIPE_THRESHOLD_PX ||
+					(finalDismissVdy >= DISMISS_FLICK_THRESHOLD_PX && elapsedMs <= DISMISS_FLICK_MAX_MS);
+				if (shouldClose) {
+					this.exitTheaterMode();
+				}
 			}
 		};
 
 		this.addCleanup(stageEl, "pointerup", finishStageGesture, undefined, this.uiCleanups);
 		this.addCleanup(stageEl, "pointercancel", finishStageGesture, undefined, this.uiCleanups);
 
-		// Prevent iOS Safari bounce scroll / sidebar swipe when interacting in fullscreen stage
+		// Prevent iOS Safari bounce scroll / Obsidian edge swipe when interacting in fullscreen stage
 		this.addCleanup(
 			stageEl,
 			"touchmove",
@@ -895,38 +951,33 @@ export class InlineVideoPlayer {
 		}
 	}
 
-	private showVolumeHud(level: number): void {
-		if (!this.volumeHudEl || !this.volumeHudFillEl || !this.volumeHudPctEl || !this.volumeHudIconEl) {
+	private showVolumeBar(level: number): void {
+		if (!this.volumeBarEl || !this.volumeBarFillEl) {
 			return;
 		}
-		const pct = Math.round(clamp(level, 0, 1) * 100);
-		this.volumeHudFillEl.style.height = `${pct}%`;
-		this.volumeHudPctEl.textContent = `${pct}%`;
-		setButtonIcon(this.volumeHudIconEl, pct === 0 ? "volumeOff" : "volumeOn", 18);
-		this.volumeHudEl.classList.add("ivp-volume-hud-visible");
+		const pct = clamp(level, 0, 1) * 100;
+		this.volumeBarFillEl.style.height = `${pct}%`;
+		this.volumeBarEl.classList.add("ivp-volume-bar-visible");
 		if (this.volumeHudTimer !== null) {
 			window.clearTimeout(this.volumeHudTimer);
 			this.volumeHudTimer = null;
 		}
 	}
 
-	private scheduleHideVolumeHud(): void {
+	private scheduleHideVolumeBar(): void {
 		if (this.volumeHudTimer !== null) {
 			window.clearTimeout(this.volumeHudTimer);
 		}
 		this.volumeHudTimer = window.setTimeout(() => {
 			this.volumeHudTimer = null;
-			this.volumeHudEl?.classList.remove("ivp-volume-hud-visible");
+			this.volumeBarEl?.classList.remove("ivp-volume-bar-visible");
 		}, 650);
 	}
 
 	private bindSeekBarEvents(seekEl: HTMLDivElement): void {
-		const seekToClientX = (clientX: number) => {
+		const seekToPointer = (clientX: number, clientY: number) => {
 			const rect = seekEl.getBoundingClientRect();
-			if (rect.width <= 0) {
-				return;
-			}
-			const ratio = clamp((clientX - rect.left) / rect.width, 0, 1);
+			const ratio = mapSeekBarRatio(clientX, clientY, rect, this.isCssRotatedLandscape());
 			const duration = this.video.duration;
 			if (Number.isFinite(duration) && duration > 0) {
 				this.video.currentTime = ratio * duration;
@@ -947,10 +998,10 @@ export class InlineVideoPlayer {
 				try {
 					seekEl.setPointerCapture(pe.pointerId);
 				} catch {
-					// Pointer capture can throw on synthetic events
+					// Ignore
 				}
 				this.clearHideTimer();
-				seekToClientX(pe.clientX);
+				seekToPointer(pe.clientX, pe.clientY);
 			},
 			undefined,
 			this.uiCleanups
@@ -966,7 +1017,7 @@ export class InlineVideoPlayer {
 				}
 				pe.preventDefault();
 				pe.stopPropagation();
-				seekToClientX(pe.clientX);
+				seekToPointer(pe.clientX, pe.clientY);
 			},
 			undefined,
 			this.uiCleanups
@@ -986,7 +1037,7 @@ export class InlineVideoPlayer {
 				try {
 					seekEl.releasePointerCapture(this.scrubPointerId);
 				} catch {
-					// Ignore if already released
+					// Ignore
 				}
 			}
 			this.scrubPointerId = null;
@@ -1027,7 +1078,14 @@ export class InlineVideoPlayer {
 		}
 
 		const rect = this.stageEl?.getBoundingClientRect() ?? this.video.getBoundingClientRect();
-		const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+		const { relX } = mapStageGestureCoords(
+			e.clientX,
+			e.clientY,
+			e.clientX,
+			e.clientY,
+			rect,
+			this.isCssRotatedLandscape()
+		);
 		const zone: "left" | "center" | "right" = relX < 0.35 ? "left" : relX > 0.65 ? "right" : "center";
 
 		const now = Date.now();
@@ -1061,19 +1119,44 @@ export class InlineVideoPlayer {
 	}
 
 	private performSingleFullscreenTap(): void {
-		// In portrait fullscreen, controls sit cleanly below the video, so tapping the video toggles play/pause.
-		if (this.isPortraitViewport()) {
+		if (this.isPortraitLayout()) {
 			this.togglePlay();
 			return;
 		}
 
-		// In landscape fullscreen, tapping toggles the floating overlay controls.
 		this.setControlsVisible(!this.controlsVisible);
 		if (this.controlsVisible) {
 			this.scheduleAutoHide();
 		} else {
 			this.clearHideTimer();
 		}
+	}
+
+	private toggleOrientationMode(): void {
+		this.orientationMode = this.orientationMode === "portrait" ? "landscape" : "portrait";
+		this.applyOrientationClasses();
+		this.showToast(this.orientationMode === "landscape" ? "横再生" : "縦再生");
+		this.syncUI();
+
+		if (this.isPortraitLayout()) {
+			this.clearHideTimer();
+			this.setControlsVisible(true);
+		} else if (!this.video.paused) {
+			this.setControlsVisible(true);
+			this.scheduleAutoHide();
+		}
+	}
+
+	private applyOrientationClasses(): void {
+		if (!this.rotatorEl || !this.wrapperEl) {
+			return;
+		}
+		const isLandscape = this.orientationMode === "landscape";
+		const forceRotate = this.isCssRotatedLandscape();
+
+		this.rotatorEl.classList.toggle("ivp-mode-portrait", !isLandscape);
+		this.rotatorEl.classList.toggle("ivp-mode-landscape", isLandscape);
+		this.rotatorEl.classList.toggle("ivp-force-landscape", forceRotate);
 	}
 
 	togglePlay(): void {
@@ -1090,7 +1173,7 @@ export class InlineVideoPlayer {
 			const playPromise = this.video.play();
 			if (playPromise && typeof playPromise.catch === "function") {
 				playPromise.catch(() => {
-					this.showError("再生を開始できませんでした。もう一度タップしてください。");
+					this.showError("再生を開始できませんでした。下の再生ボタンをタップしてください。");
 				});
 			}
 		} else {
@@ -1119,77 +1202,98 @@ export class InlineVideoPlayer {
 	}
 
 	private enterTheaterMode(autoPlay: boolean): void {
-		if (this.isTheater || !this.wrapperEl || !this.wrapperEl.parentNode) {
+		if (this.isTheater || !this.wrapperEl) {
+			return;
+		}
+		const wrapper = this.wrapperEl;
+		const parentNode = wrapper.parentNode;
+		if (!parentNode) {
 			return;
 		}
 		const placeholder = document.createComment("ivp-theater-placeholder");
-		this.wrapperEl.parentNode.insertBefore(placeholder, this.wrapperEl);
+		parentNode.insertBefore(placeholder, wrapper);
 		this.theaterPlaceholder = placeholder;
 
-		const backdrop = document.createElement("div");
-		backdrop.className = "ivp-theater-backdrop ivp-controls-visible";
+		this.orientationMode = this.isPhysicalPortrait() ? "portrait" : "landscape";
 
-		const topBar = document.createElement("div");
-		topBar.className = "ivp-fs-topbar";
+		const modal = new FullscreenVideoModal(
+			this.app,
+			(contentEl, containerEl) => {
+				this.modalContainerEl = containerEl;
+				const doc = containerEl.ownerDocument ?? document;
+				const win = doc.defaultView ?? window;
 
-		const closeBtn = document.createElement("button");
-		closeBtn.type = "button";
-		closeBtn.className = "ivp-theater-close";
-		closeBtn.setAttribute("aria-label", "全画面を閉じる");
-		closeBtn.textContent = "✕ 閉じる";
-		closeBtn.addEventListener("click", (e) => {
-			e.preventDefault();
-			e.stopPropagation();
-			this.exitTheaterMode();
-		});
-		topBar.appendChild(closeBtn);
+				const rotator = doc.createElement("div");
+				rotator.className = "ivp-rotator ivp-controls-visible";
 
-		backdrop.appendChild(topBar);
-		backdrop.appendChild(this.wrapperEl);
-		document.body.appendChild(backdrop);
+				const topBar = doc.createElement("div");
+				topBar.className = "ivp-fs-topbar";
 
-		// Hide all non-plugin Obsidian UI while fullscreen is open (preserves scroll positions)
-		document.documentElement.classList.add("ivp-fullscreen-active");
-		document.body.classList.add("ivp-fullscreen-active");
-
-		this.wrapperEl.classList.add("ivp-theater-active");
-		this.theaterBackdropEl = backdrop;
-		this.isTheater = true;
-		this.setControlsVisible(true);
-
-		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape") {
-				e.preventDefault();
-				this.exitTheaterMode();
-			}
-		};
-		const onResize = () => {
-			if (this.isPortraitViewport()) {
-				this.clearHideTimer();
-				this.setControlsVisible(true);
-			} else if (!this.video.paused) {
-				this.scheduleAutoHide();
-			}
-		};
-		this.addCleanup(window, "keydown", onKeyDown as EventListener, undefined, this.theaterCleanups);
-		this.addCleanup(window, "resize", onResize, undefined, this.theaterCleanups);
-
-		this.syncUI();
-
-		if (autoPlay) {
-			enforceInlineAttributes(this.video, this.settings, this.settings.controlMode === "custom");
-			this.volumeCtrl.resumeIfNeeded();
-			const playPromise = this.video.play();
-			if (playPromise && typeof playPromise.catch === "function") {
-				playPromise.catch(() => {
-					this.showError("再生を開始できませんでした。下の再生ボタンをタップしてください。");
+				const closeBtn = doc.createElement("button");
+				closeBtn.type = "button";
+				closeBtn.className = "ivp-theater-close";
+				closeBtn.setAttribute("aria-label", "全画面を閉じる");
+				closeBtn.textContent = "✕ 閉じる";
+				closeBtn.addEventListener("click", (e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					this.exitTheaterMode();
 				});
+				topBar.appendChild(closeBtn);
+
+				rotator.appendChild(topBar);
+				rotator.appendChild(wrapper);
+				contentEl.appendChild(rotator);
+
+				doc.documentElement.classList.add("ivp-fullscreen-active");
+				doc.body.classList.add("ivp-fullscreen-active");
+
+				wrapper.classList.add("ivp-theater-active");
+				this.rotatorEl = rotator;
+				this.isTheater = true;
+				this.applyOrientationClasses();
+				this.setControlsVisible(true);
+
+				const onResize = () => {
+					// Sync natural orientation changes seamlessly
+					this.applyOrientationClasses();
+					if (this.isPortraitLayout()) {
+						this.clearHideTimer();
+						this.setControlsVisible(true);
+					} else if (!this.video.paused) {
+						this.scheduleAutoHide();
+					}
+				};
+				this.addCleanup(win, "resize", onResize, undefined, this.theaterCleanups);
+
+				this.syncUI();
+
+				if (autoPlay) {
+					enforceInlineAttributes(this.video, this.settings, this.settings.controlMode === "custom");
+					this.volumeCtrl.resumeIfNeeded();
+					const playPromise = this.video.play();
+					if (playPromise && typeof playPromise.catch === "function") {
+						playPromise.catch(() => {
+							this.showError("再生を開始できませんでした。下の再生ボタンをタップしてください。");
+						});
+					}
+				}
+			},
+			() => {
+				this.cleanupTheaterState(false);
 			}
-		}
+		);
+
+		this.modal = modal;
+		modal.open();
 	}
 
 	private exitTheaterMode(): void {
-		if (!this.isTheater || !this.wrapperEl) {
+		this.cleanupTheaterState(true);
+	}
+
+	private cleanupTheaterState(closeModal: boolean): void {
+		if (!this.isTheater && !this.modal) {
 			return;
 		}
 		this.clearLongPressTimer();
@@ -1198,8 +1302,13 @@ export class InlineVideoPlayer {
 		}
 		this.gestureMode = "idle";
 		this.activeStagePointerId = null;
+		this.dismissLastVdy = 0;
 
-		// Pause when leaving fullscreen (no playback outside fullscreen)
+		if (this.stageEl) {
+			this.stageEl.style.transform = "";
+			this.stageEl.style.opacity = "";
+		}
+
 		if (!this.video.paused) {
 			this.video.pause();
 		}
@@ -1209,50 +1318,58 @@ export class InlineVideoPlayer {
 		}
 		this.theaterCleanups = [];
 
-		this.wrapperEl.classList.remove("ivp-theater-active");
-		if (this.theaterPlaceholder && this.theaterPlaceholder.parentNode) {
-			this.theaterPlaceholder.parentNode.insertBefore(this.wrapperEl, this.theaterPlaceholder);
-			this.theaterPlaceholder.parentNode.removeChild(this.theaterPlaceholder);
-		}
-		if (this.theaterBackdropEl && this.theaterBackdropEl.parentNode) {
-			this.theaterBackdropEl.parentNode.removeChild(this.theaterBackdropEl);
+		const doc = this.modalContainerEl?.ownerDocument ?? document;
+
+		if (this.wrapperEl) {
+			this.wrapperEl.classList.remove("ivp-theater-active");
+			if (this.theaterPlaceholder && this.theaterPlaceholder.parentNode) {
+				this.theaterPlaceholder.parentNode.insertBefore(this.wrapperEl, this.theaterPlaceholder);
+				this.theaterPlaceholder.parentNode.removeChild(this.theaterPlaceholder);
+			}
 		}
 
-		// Restore Obsidian UI if no other fullscreen overlay exists
-		if (!document.querySelector(".ivp-theater-backdrop")) {
-			document.documentElement.classList.remove("ivp-fullscreen-active");
-			document.body.classList.remove("ivp-fullscreen-active");
-		}
-
+		const activeModal = this.modal;
+		this.modal = null;
+		this.modalContainerEl = null;
+		this.rotatorEl = null;
 		this.theaterPlaceholder = null;
-		this.theaterBackdropEl = null;
 		this.isTheater = false;
+		this.orientationMode = "portrait";
+
+		if (closeModal && activeModal) {
+			activeModal.closeFromHost();
+		}
+
+		if (!doc.querySelector(".ivp-fullscreen-modal")) {
+			doc.documentElement.classList.remove("ivp-fullscreen-active");
+			doc.body.classList.remove("ivp-fullscreen-active");
+		}
+
 		this.syncUI();
 	}
 
 	private setControlsVisible(visible: boolean): void {
-		// In portrait fullscreen, controls sit below the video and stay visible
-		const effectiveVisible = this.isTheater && this.isPortraitViewport() ? true : visible;
+		const effectiveVisible = this.isTheater && this.isPortraitLayout() ? true : visible;
 		this.controlsVisible = effectiveVisible;
 		if (this.wrapperEl) {
 			this.wrapperEl.classList.toggle("ivp-controls-visible", effectiveVisible);
 			this.wrapperEl.classList.toggle("ivp-controls-hidden", !effectiveVisible);
 		}
-		if (this.theaterBackdropEl) {
-			this.theaterBackdropEl.classList.toggle("ivp-controls-visible", effectiveVisible);
-			this.theaterBackdropEl.classList.toggle("ivp-controls-hidden", !effectiveVisible);
+		if (this.rotatorEl) {
+			this.rotatorEl.classList.toggle("ivp-controls-visible", effectiveVisible);
+			this.rotatorEl.classList.toggle("ivp-controls-hidden", !effectiveVisible);
 		}
 	}
 
 	private scheduleAutoHide(): void {
 		this.clearHideTimer();
-		if (!this.isTheater || this.isPortraitViewport() || this.video.paused || this.isScrubbing) {
+		if (!this.isTheater || this.isPortraitLayout() || this.video.paused || this.isScrubbing) {
 			this.setControlsVisible(true);
 			return;
 		}
 		this.hideTimer = window.setTimeout(() => {
 			this.hideTimer = null;
-			if (this.isTheater && !this.isPortraitViewport() && !this.video.paused && !this.isScrubbing) {
+			if (this.isTheater && !this.isPortraitLayout() && !this.video.paused && !this.isScrubbing) {
 				this.setControlsVisible(false);
 			}
 		}, CONTROLS_AUTO_HIDE_MS);
@@ -1325,8 +1442,11 @@ export class InlineVideoPlayer {
 			setButtonIcon(this.muteBtn, muted ? "volumeOff" : "volumeOn", 18);
 			this.muteBtn.classList.toggle("ivp-active", muted);
 		}
-		if (this.loopBtn) {
-			this.loopBtn.classList.toggle("ivp-active", this.video.loop);
+		if (this.orientationBtn) {
+			const isLandscape = this.orientationMode === "landscape";
+			setButtonIcon(this.orientationBtn, isLandscape ? "rotatePortrait" : "rotateLandscape", 18);
+			this.orientationBtn.setAttribute("aria-label", isLandscape ? "縦再生に切替" : "横再生に切替");
+			this.orientationBtn.classList.toggle("ivp-active", isLandscape);
 		}
 		if (this.speedBtn) {
 			const rate = Number(this.video.playbackRate.toFixed(2));
@@ -1410,15 +1530,13 @@ export class InlineVideoPlayer {
 		this.controlsEl = null;
 		this.thumbBadgeEl = null;
 		this.speedPillEl = null;
-		this.volumeHudEl = null;
-		this.volumeHudIconEl = null;
-		this.volumeHudFillEl = null;
-		this.volumeHudPctEl = null;
+		this.volumeBarEl = null;
+		this.volumeBarFillEl = null;
 		this.playBtn = null;
 		this.skipBackBtn = null;
 		this.skipFwdBtn = null;
 		this.muteBtn = null;
-		this.loopBtn = null;
+		this.orientationBtn = null;
 		this.speedBtn = null;
 		this.expandBtn = null;
 		this.timeLabel = null;

@@ -2,14 +2,14 @@
    iOS Inline Video - Obsidian Plugin Styles (iPhone / Mobile First)
    ========================================================================== */
 
-/* Hide ALL Obsidian UI while in-app fullscreen is active (preserving scroll state) */
+/* Hide non-modal WebView UI while fullscreen modal is active (preserving scroll state) */
 html.ivp-fullscreen-active,
 body.ivp-fullscreen-active {
 	overflow: hidden !important;
 	background: #000 !important;
 }
 
-body.ivp-fullscreen-active > *:not(.ivp-theater-backdrop) {
+body.ivp-fullscreen-active > *:not(.ivp-fullscreen-modal) {
 	visibility: hidden !important;
 	opacity: 0 !important;
 	pointer-events: none !important;
@@ -19,9 +19,62 @@ body.ivp-fullscreen-active .workspace-drawer-toggle-button,
 body.ivp-fullscreen-active .mobile-navbar,
 body.ivp-fullscreen-active .mobile-toolbar,
 body.ivp-fullscreen-active .view-header,
-body.ivp-fullscreen-active .floating-button,
-body.ivp-fullscreen-active .mod-root .view-header {
+body.ivp-fullscreen-active .floating-button {
 	display: none !important;
+}
+
+/* Official Obsidian Modal Fullscreen Override
+   Obsidian 1.16+ Native Interface reads `.modal-bg` computed background-color & opacity
+   to dim/cover native iOS floating chrome (+, bottom navbar, sidebar button). */
+.modal-container.ivp-fullscreen-modal {
+	position: fixed !important;
+	inset: 0 !important;
+	width: 100vw !important;
+	height: 100dvh !important;
+	padding: 0 !important;
+	margin: 0 !important;
+	z-index: 2147483647 !important;
+	background: #000 !important;
+	visibility: visible !important;
+	opacity: 1 !important;
+	pointer-events: auto !important;
+}
+
+.modal-container.ivp-fullscreen-modal .modal-bg {
+	background-color: #000000 !important;
+	opacity: 1 !important;
+}
+
+.modal-container.ivp-fullscreen-modal .modal.ivp-fullscreen-modal-box {
+	position: fixed !important;
+	inset: 0 !important;
+	width: 100vw !important;
+	max-width: 100vw !important;
+	height: 100dvh !important;
+	max-height: 100dvh !important;
+	margin: 0 !important;
+	padding: 0 !important;
+	border: none !important;
+	border-radius: 0 !important;
+	background: #000 !important;
+	box-shadow: none !important;
+	overflow: hidden !important;
+}
+
+.modal-container.ivp-fullscreen-modal .modal-close-button {
+	display: none !important;
+}
+
+.modal-container.ivp-fullscreen-modal .modal-content.ivp-fullscreen-modal-content {
+	position: relative !important;
+	width: 100% !important;
+	height: 100% !important;
+	margin: 0 !important;
+	padding: 0 !important;
+	overflow: hidden !important;
+	display: flex !important;
+	flex-direction: column !important;
+	background: #000 !important;
 }
 
 .ivp-embed-host {
@@ -63,6 +116,7 @@ body.ivp-fullscreen-active .mod-root .view-header {
 	width: 100%;
 	background: #000;
 	touch-action: pan-y;
+	transition: opacity 0.12s ease;
 }
 
 .ivp-video {
@@ -101,7 +155,7 @@ video.ivp-constrained {
 }
 
 /* ==========================================================================
-   Overlays inside Fullscreen Stage (Long-press Speed, Volume HUD, Toast)
+   Overlays inside Fullscreen Stage (Long-press Speed, Single-bar Volume, Toast)
    ========================================================================== */
 
 .ivp-speed-pill {
@@ -130,69 +184,38 @@ video.ivp-constrained {
 	transform: translateX(-50%) translateY(0);
 }
 
-/* Vertical Volume HUD on the left side */
-.ivp-volume-hud {
+/* Simple Single Vertical Volume Bar on the left side (no icon, no %, no box) */
+.ivp-volume-bar {
 	position: absolute;
 	left: 18px;
 	top: 50%;
-	transform: translateY(-50%) scale(0.94);
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	gap: 8px;
-	padding: 12px 10px;
-	border-radius: 14px;
-	background: rgba(0, 0, 0, 0.76);
-	border: 1px solid rgba(255, 255, 255, 0.14);
-	color: #fff;
-	backdrop-filter: blur(10px);
-	-webkit-backdrop-filter: blur(10px);
+	transform: translateY(-50%);
+	width: 6px;
+	height: 140px;
+	border-radius: 999px;
+	background: rgba(255, 255, 255, 0.28);
+	overflow: hidden;
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 0.15s ease, transform 0.15s ease;
+	transition: opacity 0.16s ease;
 	z-index: 6;
 }
 
-.ivp-volume-hud.ivp-volume-hud-visible {
+.ivp-volume-bar.ivp-volume-bar-visible {
 	opacity: 1;
-	transform: translateY(-50%) scale(1);
 }
 
-.ivp-volume-hud-icon {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	color: #fff;
-}
-
-.ivp-volume-hud-track {
-	position: relative;
-	width: 6px;
-	height: 110px;
-	border-radius: 999px;
-	background: rgba(255, 255, 255, 0.25);
-	overflow: hidden;
-}
-
-.ivp-volume-hud-fill {
+.ivp-volume-bar-fill {
 	position: absolute;
 	left: 0;
 	right: 0;
 	bottom: 0;
 	height: 100%;
 	border-radius: 999px;
-	background: var(--interactive-accent, #7c3aed);
+	background: #ffffff;
 }
 
-.ivp-volume-hud-pct {
-	font-size: 11px;
-	font-weight: 600;
-	font-variant-numeric: tabular-nums;
-	min-width: 34px;
-	text-align: center;
-}
-
-/* Toast Indicator (-10s / +10s / Loop / Mute) */
+/* Toast Indicator (-10s / +10s / Orientation / Mute) */
 .ivp-toast {
 	position: absolute;
 	top: 16px;
@@ -380,30 +403,35 @@ video.ivp-constrained {
 }
 
 /* ==========================================================================
-   In-App Fullscreen Overlay (100% Inside Obsidian, Zero Obsidian Chrome)
+   Fullscreen Rotator & Orientation Modes (Portrait / Landscape / Forced 90deg)
    ========================================================================== */
 
-.ivp-theater-backdrop {
-	position: fixed !important;
-	inset: 0 !important;
-	width: 100vw;
-	height: 100dvh;
-	z-index: 2147483647 !important;
-	visibility: visible !important;
-	opacity: 1 !important;
-	pointer-events: auto !important;
-	background: #000 !important;
-	isolation: isolate;
+.ivp-rotator {
+	position: relative;
+	width: 100%;
+	height: 100%;
 	display: flex;
 	flex-direction: column;
+	background: #000;
 	overflow: hidden;
 	touch-action: none;
+}
+
+/* Forced 90-degree clockwise landscape playback (works even with iPhone Portrait Lock ON) */
+.ivp-rotator.ivp-force-landscape {
+	position: fixed !important;
+	top: 50% !important;
+	left: 50% !important;
+	width: 100dvh !important;
+	height: 100vw !important;
+	transform: translate(-50%, -50%) rotate(90deg) !important;
+	transform-origin: center center !important;
 }
 
 .ivp-fs-topbar {
 	display: flex;
 	align-items: center;
-	justify-content: flex-end;
+	justify-content: flex-start;
 	flex-shrink: 0;
 	padding: calc(env(safe-area-inset-top, 14px) + 8px) calc(env(safe-area-inset-right, 12px) + 12px) 8px
 		calc(env(safe-area-inset-left, 12px) + 12px);
@@ -411,7 +439,7 @@ video.ivp-constrained {
 	transition: opacity 0.22s ease;
 }
 
-.ivp-theater-backdrop button.ivp-theater-close {
+.ivp-rotator button.ivp-theater-close {
 	appearance: none;
 	-webkit-appearance: none;
 	border: 1px solid rgba(255, 255, 255, 0.26);
@@ -429,7 +457,7 @@ video.ivp-constrained {
 	touch-action: manipulation;
 }
 
-.ivp-theater-backdrop button.ivp-theater-close:active {
+.ivp-rotator button.ivp-theater-close:active {
 	background: rgba(70, 70, 70, 0.9);
 }
 
@@ -461,64 +489,65 @@ video.ivp-constrained {
 	object-fit: contain;
 }
 
-/* Portrait Fullscreen: Controls sit strictly BELOW the video frame */
-@media (orientation: portrait) {
-	.ivp-wrapper.ivp-theater-active .ivp-controls {
-		position: static;
-		flex-shrink: 0;
-		background: #000;
-		border-top: 1px solid rgba(255, 255, 255, 0.08);
-		padding: 10px calc(env(safe-area-inset-right, 0px) + 12px) calc(env(safe-area-inset-bottom, 16px) + 14px)
-			calc(env(safe-area-inset-left, 0px) + 12px);
-		opacity: 1 !important;
-		pointer-events: auto !important;
-	}
+/* Portrait Mode: Controls sit strictly BELOW the video frame */
+.ivp-rotator.ivp-mode-portrait .ivp-wrapper.ivp-theater-active .ivp-controls {
+	position: static;
+	flex-shrink: 0;
+	background: #000;
+	border-top: 1px solid rgba(255, 255, 255, 0.08);
+	padding: 10px calc(env(safe-area-inset-right, 0px) + 12px) calc(env(safe-area-inset-bottom, 16px) + 14px)
+		calc(env(safe-area-inset-left, 0px) + 12px);
+	opacity: 1 !important;
+	pointer-events: auto !important;
 }
 
-/* Landscape Fullscreen: Full-bleed video with auto-hiding floating topbar & controls */
-@media (orientation: landscape) {
-	.ivp-fs-topbar {
-		position: absolute;
-		top: 0;
-		left: 0;
-		right: 0;
-		padding: calc(env(safe-area-inset-top, 10px) + 10px) calc(env(safe-area-inset-right, 16px) + 14px) 8px
-			calc(env(safe-area-inset-left, 16px) + 14px);
-		pointer-events: none;
-	}
+/* Landscape Mode: Full-bleed video with auto-hiding floating topbar & bottom controls */
+.ivp-rotator.ivp-mode-landscape .ivp-fs-topbar {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	padding: calc(env(safe-area-inset-top, 10px) + 10px) calc(env(safe-area-inset-right, 16px) + 14px) 8px
+		calc(env(safe-area-inset-left, 16px) + 14px);
+	pointer-events: none;
+}
 
-	.ivp-fs-topbar button.ivp-theater-close {
-		pointer-events: auto;
-	}
+.ivp-rotator.ivp-force-landscape .ivp-fs-topbar {
+	padding: 12px calc(env(safe-area-inset-bottom, 16px) + 16px) 8px calc(env(safe-area-inset-top, 20px) + 16px);
+}
 
-	.ivp-theater-backdrop.ivp-controls-hidden .ivp-fs-topbar {
-		opacity: 0;
-		pointer-events: none;
-	}
+.ivp-rotator.ivp-mode-landscape .ivp-fs-topbar button.ivp-theater-close {
+	pointer-events: auto;
+}
 
-	.ivp-theater-backdrop.ivp-controls-hidden .ivp-fs-topbar button.ivp-theater-close {
-		pointer-events: none;
-	}
+.ivp-rotator.ivp-mode-landscape.ivp-controls-hidden .ivp-fs-topbar,
+.ivp-rotator.ivp-mode-landscape.ivp-controls-hidden .ivp-fs-topbar button.ivp-theater-close {
+	opacity: 0;
+	pointer-events: none;
+}
 
-	.ivp-wrapper.ivp-theater-active .ivp-controls {
-		position: absolute;
-		left: 0;
-		right: 0;
-		bottom: 0;
-		padding: 24px calc(env(safe-area-inset-right, 16px) + 16px) calc(env(safe-area-inset-bottom, 10px) + 10px)
-			calc(env(safe-area-inset-left, 16px) + 16px);
-		background: linear-gradient(
-			to top,
-			rgba(0, 0, 0, 0.84) 0%,
-			rgba(0, 0, 0, 0.45) 65%,
-			rgba(0, 0, 0, 0) 100%
-		);
-	}
+.ivp-rotator.ivp-mode-landscape .ivp-wrapper.ivp-theater-active .ivp-controls {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	padding: 24px calc(env(safe-area-inset-right, 16px) + 16px) calc(env(safe-area-inset-bottom, 10px) + 10px)
+		calc(env(safe-area-inset-left, 16px) + 16px);
+	background: linear-gradient(
+		to top,
+		rgba(0, 0, 0, 0.84) 0%,
+		rgba(0, 0, 0, 0.45) 65%,
+		rgba(0, 0, 0, 0) 100%
+	);
+}
 
-	.ivp-wrapper.ivp-theater-active.ivp-playing.ivp-controls-hidden .ivp-controls {
-		opacity: 0;
-		pointer-events: none;
-	}
+.ivp-rotator.ivp-force-landscape .ivp-wrapper.ivp-theater-active .ivp-controls {
+	padding: 20px calc(env(safe-area-inset-bottom, 16px) + 16px) 12px calc(env(safe-area-inset-top, 20px) + 16px);
+}
+
+.ivp-rotator.ivp-mode-landscape .ivp-wrapper.ivp-theater-active.ivp-playing.ivp-controls-hidden .ivp-controls {
+	opacity: 0;
+	pointer-events: none;
 }
 
 /* ==========================================================================

@@ -284,3 +284,66 @@ export function parseInlineVideoBlock(source: string): InlineVideoBlockConfig {
 
 	return config;
 }
+
+export interface RectLike {
+	left: number;
+	top: number;
+	width: number;
+	height: number;
+}
+
+export interface VisualPointDelta {
+	relX: number;
+	vdx: number;
+	vdy: number;
+	visualHeight: number;
+}
+
+/**
+ * Maps screen client coordinates into visual coordinates of the player stage,
+ * accounting for 90-degree clockwise CSS rotation in forced-landscape mode.
+ */
+export function mapStageGestureCoords(
+	clientX: number,
+	clientY: number,
+	startX: number,
+	startY: number,
+	rect: RectLike,
+	rotated90Deg: boolean
+): VisualPointDelta {
+	if (!rotated90Deg) {
+		return {
+			relX: rect.width > 0 ? clamp((clientX - rect.left) / rect.width, 0, 1) : 0.5,
+			vdx: clientX - startX,
+			vdy: clientY - startY,
+			visualHeight: rect.height,
+		};
+	}
+
+	// After 90deg clockwise rotation:
+	// - Visual X (left -> right) maps to screen +Y (top -> bottom)
+	// - Visual Y (top -> bottom) maps to screen -X (right -> left)
+	return {
+		relX: rect.height > 0 ? clamp((clientY - rect.top) / rect.height, 0, 1) : 0.5,
+		vdx: clientY - startY,
+		vdy: -(clientX - startX),
+		visualHeight: rect.width,
+	};
+}
+
+/**
+ * Maps a pointer position along the seek bar to a 0..1 progress ratio,
+ * supporting both normal orientation and 90-degree clockwise rotated landscape mode.
+ */
+export function mapSeekBarRatio(
+	clientX: number,
+	clientY: number,
+	rect: RectLike,
+	rotated90Deg: boolean
+): number {
+	if (!rotated90Deg) {
+		return rect.width > 0 ? clamp((clientX - rect.left) / rect.width, 0, 1) : 0;
+	}
+	return rect.height > 0 ? clamp((clientY - rect.top) / rect.height, 0, 1) : 0;
+}
+

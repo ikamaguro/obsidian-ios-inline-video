@@ -1,3 +1,4 @@
+import { App } from "obsidian";
 import { InlineVideoPlayer, PlayerOverrides } from "./player";
 import { InlineVideoSettings } from "./types";
 import { isLocalVideoElement } from "./utils";
@@ -5,13 +6,15 @@ import { isLocalVideoElement } from "./utils";
 const OBSIDIAN_SCOPE_SELECTOR = ".workspace, .modal-container, .popover, [data-ivp-block='true']";
 
 export class InlineVideoManager {
+	private app: App;
 	private players = new Map<HTMLVideoElement, InlineVideoPlayer>();
 	private everConnected = new WeakSet<HTMLVideoElement>();
 	private observer: MutationObserver | null = null;
 	private settings: InlineVideoSettings;
 	private scanQueued = false;
 
-	constructor(settings: InlineVideoSettings) {
+	constructor(app: App, settings: InlineVideoSettings) {
+		this.app = app;
 		this.settings = { ...settings };
 	}
 
@@ -32,7 +35,11 @@ export class InlineVideoManager {
 						if (node instanceof HTMLVideoElement) {
 							this.attachVideo(node);
 						} else if (node instanceof HTMLElement) {
-							if (node.dataset.ivpWrapper === "true" || node.classList.contains("ivp-theater-backdrop")) {
+							if (
+								node.dataset.ivpWrapper === "true" ||
+								node.classList.contains("ivp-fullscreen-modal") ||
+								node.classList.contains("ivp-rotator")
+							) {
 								continue;
 							}
 							if (node.querySelector("video")) {
@@ -114,7 +121,7 @@ export class InlineVideoManager {
 			return null;
 		}
 
-		const player = new InlineVideoPlayer(video, this.settings, overrides, (activePlayer) => {
+		const player = new InlineVideoPlayer(this.app, video, this.settings, overrides, (activePlayer) => {
 			if (this.settings.autoPauseOthers) {
 				this.pauseAllExcept(activePlayer);
 			}

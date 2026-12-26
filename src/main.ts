@@ -11,7 +11,7 @@ export default class IOSInlineVideoPlugin extends Plugin {
 	async onload(): Promise<void> {
 		await this.loadSettings();
 
-		this.manager = new InlineVideoManager(this.settings);
+		this.manager = new InlineVideoManager(this.app, this.settings);
 		this.manager.start(document.body);
 
 		// Reading View: enhance embedded local <video> elements immediately

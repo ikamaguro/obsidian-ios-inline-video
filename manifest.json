@@ -1,9 +1,9 @@
 {
   "id": "ios-inline-video",
   "name": "iOS Inline Video",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minAppVersion": "1.4.0",
-  "description": "Play local videos inside Obsidian on iPhone with a clean fullscreen in-app player, long-press speed boost, and slide volume control.",
+  "description": "Play local videos inside Obsidian on iPhone with a clean fullscreen in-app player, portrait/landscape toggle, long-press speed boost, and slide volume control.",
   "author": "ikamaguro",
   "authorUrl": "https://github.com/ikamaguro/obsidian-ios-inline-video",
   "isDesktopOnly": false

@@ -121,16 +121,6 @@ export class InlineVideoSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
-			.setName("デフォルトでループ再生")
-			.setDesc("短いクリップや繰り返し視聴する動画に便利です。")
-			.addToggle((toggle) =>
-				toggle.setValue(this.plugin.settings.defaultLoop).onChange(async (value) => {
-					this.plugin.settings.defaultLoop = value;
-					await this.plugin.saveSettings();
-				})
-			);
-
-		new Setting(containerEl)
 			.setName("デフォルトでミュート")
 			.setDesc("再生開始時の音声をミュート状態にします。")
 			.addToggle((toggle) =>

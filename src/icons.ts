@@ -7,7 +7,8 @@ export type IconName =
 	| "skipForward"
 	| "volumeOn"
 	| "volumeOff"
-	| "loop"
+	| "rotateLandscape"
+	| "rotatePortrait"
 	| "expand"
 	| "collapse";
 
@@ -81,22 +82,16 @@ const ICONS: Record<IconName, PathDef[]> = {
 			attrs: { x1: "17", y1: "9", x2: "23", y2: "15" },
 		},
 	],
-	loop: [
+	rotateLandscape: [
 		{
-			tag: "polyline",
-			attrs: { points: "17 1 21 5 17 9" },
+			tag: "rect",
+			attrs: { x: "2", y: "6", width: "20", height: "12", rx: "2" },
 		},
+	],
+	rotatePortrait: [
 		{
-			tag: "path",
-			attrs: { d: "M3 11V9a4 4 0 0 1 4-4h14" },
-		},
-		{
-			tag: "polyline",
-			attrs: { points: "7 23 3 19 7 15" },
-		},
-		{
-			tag: "path",
-			attrs: { d: "M21 13v2a4 4 0 0 1-4 4H3" },
+			tag: "rect",
+			attrs: { x: "6", y: "2", width: "12", height: "20", rx: "2" },
 		},
 	],
 	expand: [

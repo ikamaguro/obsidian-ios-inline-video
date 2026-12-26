@@ -5,6 +5,8 @@ import {
 	clamp,
 	formatTime,
 	isLocalVideoUrl,
+	mapSeekBarRatio,
+	mapStageGestureCoords,
 	nextPlaybackRate,
 	normalizeLinkTarget,
 	parseInlineVideoBlock,
@@ -86,6 +88,38 @@ describe("playback helpers", () => {
 		assert.equal(clamp(15, 0, 10), 10);
 		assert.equal(clamp(-3, 0, 10), 0);
 		assert.equal(clamp(Number.NaN, 0, 10), 0);
+	});
+});
+
+describe("rotation coordinate mapping", () => {
+	const rect = { left: 0, top: 0, width: 400, height: 800 };
+
+	it("maps stage gestures in upright orientation", () => {
+		const res = mapStageGestureCoords(100, 300, 100, 360, rect, false);
+		assert.equal(res.relX, 0.25);
+		assert.equal(res.vdx, 0);
+		assert.equal(res.vdy, -60);
+		assert.equal(res.visualHeight, 800);
+	});
+
+	it("maps stage gestures accurately when rotated 90deg clockwise", () => {
+		// In 90deg clockwise rotation:
+		// visual left -> top of phone (y=0), visual right -> bottom of phone (y=800)
+		// visual down -> moving toward physical left of phone (x decreases)
+		const rightHalfSwipeDown = mapStageGestureCoords(200, 600, 290, 600, rect, true);
+		assert.equal(rightHalfSwipeDown.relX, 0.75);
+		assert.equal(rightHalfSwipeDown.vdx, 0);
+		assert.equal(rightHalfSwipeDown.vdy, 90);
+		assert.equal(rightHalfSwipeDown.visualHeight, 400);
+
+		const leftHalfSlideUp = mapStageGestureCoords(260, 200, 200, 200, rect, true);
+		assert.equal(leftHalfSlideUp.relX, 0.25);
+		assert.equal(leftHalfSlideUp.vdy, -60);
+	});
+
+	it("maps seek bar ratios in both upright and 90deg rotated landscape modes", () => {
+		assert.equal(mapSeekBarRatio(200, 50, { left: 0, top: 0, width: 400, height: 30 }, false), 0.5);
+		assert.equal(mapSeekBarRatio(15, 600, { left: 0, top: 0, width: 30, height: 800 }, true), 0.75);
 	});
 });
 

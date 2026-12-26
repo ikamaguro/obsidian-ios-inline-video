@@ -1,0 +1,286 @@
+import { InlineVideoBlockConfig, PLAYBACK_RATES } from "./types";
+
+const LOCAL_URL_PREFIXES = [
+	"capacitor://",
+	"app://",
+	"file://",
+	"blob:",
+	"data:",
+	"http://localhost",
+	"https://localhost",
+	"http://127.0.0.1",
+	"https://127.0.0.1",
+];
+
+/**
+ * Determines whether a video source URL points to a local file/vault resource
+ * (including Obsidian Mobile Capacitor bridge URLs and Obsidian Desktop app:// URLs).
+ */
+export function isLocalVideoUrl(src: string | null | undefined): boolean {
+	if (!src) {
+		return false;
+	}
+	const trimmed = src.trim();
+	if (!trimmed) {
+		return false;
+	}
+	const lower = trimmed.toLowerCase();
+	for (const prefix of LOCAL_URL_PREFIXES) {
+		if (lower.startsWith(prefix)) {
+			return true;
+		}
+	}
+	// Remote HTTP/HTTPS URLs are non-local
+	if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("//")) {
+		return false;
+	}
+	// Relative paths or vault-relative paths are local
+	return true;
+}
+
+/**
+ * Checks whether an HTMLVideoElement represents a local video inside Obsidian.
+ */
+export function isLocalVideoElement(video: HTMLVideoElement): boolean {
+	const directSrc = video.currentSrc || video.getAttribute("src") || "";
+	if (directSrc) {
+		return isLocalVideoUrl(directSrc);
+	}
+
+	const sources = video.querySelectorAll("source[src]");
+	if (sources.length > 0) {
+		for (const source of Array.from(sources)) {
+			const src = source.getAttribute("src");
+			if (isLocalVideoUrl(src)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// Obsidian sometimes inserts <video> inside an internal embed before hydrating `src`.
+	return Boolean(
+		video.closest(".internal-embed.media-embed, .video-embed, .video-container, [data-ivp-local='true']")
+	);
+}
+
+/**
+ * Appends `#t=0.001` to local video URLs without an existing fragment so iOS WKWebView
+ * renders the first video frame instead of a blank black rectangle before playback.
+ */
+export function applyFirstFrameFragment(src: string): string {
+	const trimmed = src.trim();
+	if (!trimmed || !isLocalVideoUrl(trimmed)) {
+		return src;
+	}
+	// Never touch blob: or data: URLs or URLs that already specify a fragment (e.g. #t=10).
+	const lower = trimmed.toLowerCase();
+	if (lower.startsWith("blob:") || lower.startsWith("data:") || trimmed.includes("#")) {
+		return src;
+	}
+	return `${trimmed}#t=0.001`;
+}
+
+/**
+ * Clamps a numeric value between min and max.
+ */
+export function clamp(value: number, min: number, max: number): number {
+	if (!Number.isFinite(value)) {
+		return min;
+	}
+	return Math.min(Math.max(value, min), max);
+}
+
+/**
+ * Formats seconds into M:SS or H:MM:SS.
+ */
+export function formatTime(seconds: number): string {
+	if (!Number.isFinite(seconds) || seconds < 0) {
+		return "0:00";
+	}
+	const total = Math.floor(seconds);
+	const hours = Math.floor(total / 3600);
+	const minutes = Math.floor((total % 3600) / 60);
+	const secs = total % 60;
+	const paddedSecs = secs < 10 ? `0${secs}` : `${secs}`;
+	if (hours > 0) {
+		const paddedMins = minutes < 10 ? `0${minutes}` : `${minutes}`;
+		return `${hours}:${paddedMins}:${paddedSecs}`;
+	}
+	return `${minutes}:${paddedSecs}`;
+}
+
+/**
+ * Parses timestamp strings like "90", "1:30", "01:02:30", or "1m30s" into seconds.
+ */
+export function parseTimeToSeconds(raw: string | number | undefined): number | undefined {
+	if (raw === undefined || raw === null) {
+		return undefined;
+	}
+	if (typeof raw === "number") {
+		return Number.isFinite(raw) && raw >= 0 ? raw : undefined;
+	}
+	const trimmed = raw.trim();
+	if (!trimmed) {
+		return undefined;
+	}
+
+	// Pure numeric seconds (e.g. "15" or "12.5")
+	if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+		return Number(trimmed);
+	}
+
+	// Colon notation: MM:SS or HH:MM:SS
+	if (/^\d+:\d{1,2}(?::\d{1,2})?(?:\.\d+)?$/.test(trimmed)) {
+		const parts = trimmed.split(":").map(Number);
+		if (parts.some((n) => !Number.isFinite(n))) {
+			return undefined;
+		}
+		if (parts.length === 2) {
+			return parts[0] * 60 + parts[1];
+		}
+		if (parts.length === 3) {
+			return parts[0] * 3600 + parts[1] * 60 + parts[2];
+		}
+	}
+
+	// Human notation: e.g. "1h2m30s", "2m15s", "45s"
+	const unitMatch = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/i.exec(trimmed);
+	if (unitMatch && (unitMatch[1] || unitMatch[2] || unitMatch[3])) {
+		const h = unitMatch[1] ? Number(unitMatch[1]) : 0;
+		const m = unitMatch[2] ? Number(unitMatch[2]) : 0;
+		const s = unitMatch[3] ? Number(unitMatch[3]) : 0;
+		return h * 3600 + m * 60 + s;
+	}
+
+	return undefined;
+}
+
+/**
+ * Returns the next playback rate in the cycle.
+ */
+export function nextPlaybackRate(current: number): number {
+	const index = PLAYBACK_RATES.findIndex((rate) => Math.abs(rate - current) < 0.01);
+	if (index === -1) {
+		return 1;
+	}
+	return PLAYBACK_RATES[(index + 1) % PLAYBACK_RATES.length];
+}
+
+/**
+ * Strips Obsidian wiki-link brackets like `[[path/to/video.mp4|alias]]` to `path/to/video.mp4`.
+ */
+export function normalizeLinkTarget(raw: string): string {
+	let value = raw.trim();
+	if (value.startsWith("!")) {
+		value = value.slice(1).trim();
+	}
+	if (value.startsWith("[[") && value.endsWith("]]")) {
+		value = value.slice(2, -2).trim();
+	}
+	const pipeIndex = value.indexOf("|");
+	if (pipeIndex !== -1) {
+		value = value.slice(0, pipeIndex).trim();
+	}
+	// Strip surrounding quotes if present
+	if (
+		(value.startsWith('"') && value.endsWith('"')) ||
+		(value.startsWith("'") && value.endsWith("'"))
+	) {
+		value = value.slice(1, -1).trim();
+	}
+	return value;
+}
+
+function parseBoolean(raw: string): boolean | undefined {
+	const lower = raw.trim().toLowerCase();
+	if (lower === "true" || lower === "yes" || lower === "on" || lower === "1") {
+		return true;
+	}
+	if (lower === "false" || lower === "no" || lower === "off" || lower === "0") {
+		return false;
+	}
+	return undefined;
+}
+
+/**
+ * Parses an ```inline-video``` Markdown code block body into structured options.
+ */
+export function parseInlineVideoBlock(source: string): InlineVideoBlockConfig {
+	const config: InlineVideoBlockConfig = { file: "" };
+	const lines = source
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0 && !line.startsWith("#"));
+
+	for (const line of lines) {
+		const colonIdx = line.indexOf(":");
+		// Support bare single-line filename or [[wikilink]] without `file:` prefix
+		if (colonIdx === -1) {
+			if (!config.file) {
+				config.file = normalizeLinkTarget(line);
+			}
+			continue;
+		}
+
+		const key = line.slice(0, colonIdx).trim().toLowerCase();
+		const value = line.slice(colonIdx + 1).trim();
+
+		switch (key) {
+			case "file":
+			case "src":
+			case "path":
+			case "video":
+				config.file = normalizeLinkTarget(value);
+				break;
+			case "start":
+			case "from":
+				config.start = parseTimeToSeconds(value);
+				break;
+			case "end":
+			case "to":
+				config.end = parseTimeToSeconds(value);
+				break;
+			case "loop": {
+				const parsed = parseBoolean(value);
+				if (parsed !== undefined) {
+					config.loop = parsed;
+				}
+				break;
+			}
+			case "muted":
+			case "mute": {
+				const parsed = parseBoolean(value);
+				if (parsed !== undefined) {
+					config.muted = parsed;
+				}
+				break;
+			}
+			case "speed":
+			case "rate": {
+				const num = Number(value.replace(/x$/i, ""));
+				if (Number.isFinite(num) && num >= 0.25 && num <= 4) {
+					config.speed = num;
+				}
+				break;
+			}
+			case "caption":
+			case "title":
+				config.caption = value;
+				break;
+			case "maxheight":
+			case "max-height":
+			case "height": {
+				const num = Number(value.replace(/vh$/i, ""));
+				if (Number.isFinite(num) && num >= 0 && num <= 100) {
+					config.maxHeightVh = num;
+				}
+				break;
+			}
+			default:
+				break;
+		}
+	}
+
+	return config;
+}

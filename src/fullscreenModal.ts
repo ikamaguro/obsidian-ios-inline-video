@@ -30,10 +30,12 @@ export class FullscreenVideoModal extends Modal {
 
 	closeFromHost(): void {
 		this.closedByHost = true;
+		this.containerEl.removeClass("ivp-fullscreen-modal");
 		this.close();
 	}
 
 	onClose(): void {
+		this.containerEl.removeClass("ivp-fullscreen-modal");
 		if (!this.closedByHost) {
 			this.onCloseHost();
 		}

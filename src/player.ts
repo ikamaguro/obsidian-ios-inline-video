@@ -34,6 +34,8 @@ const DISMISS_FLICK_MAX_MS = 280;
 type StageGestureMode = "idle" | "longpress" | "volume" | "dismiss";
 type OrientationMode = "portrait" | "landscape";
 
+const activeFullscreenPlayers = new Set<InlineVideoPlayer>();
+
 /**
  * Applies all required iOS WebKit / WKWebView inline playback attributes
  * to an HTMLVideoElement so iPhone never jumps to the native fullscreen player.
@@ -895,7 +897,7 @@ export class InlineVideoPlayer {
 			} else if (endedMode === "dismiss") {
 				stageEl.style.transform = "";
 				stageEl.style.opacity = "";
-				this.suppressNextClickUntil = Date.now() + 350;
+				this.suppressNextClickUntil = Date.now() + 450;
 				const shouldClose =
 					finalDismissVdy >= DISMISS_SWIPE_THRESHOLD_PX ||
 					(finalDismissVdy >= DISMISS_FLICK_THRESHOLD_PX && elapsedMs <= DISMISS_FLICK_MAX_MS);
@@ -1247,6 +1249,7 @@ export class InlineVideoPlayer {
 
 				doc.documentElement.classList.add("ivp-fullscreen-active");
 				doc.body.classList.add("ivp-fullscreen-active");
+				activeFullscreenPlayers.add(this);
 
 				wrapper.classList.add("ivp-theater-active");
 				this.rotatorEl = rotator;
@@ -1318,7 +1321,8 @@ export class InlineVideoPlayer {
 		}
 		this.theaterCleanups = [];
 
-		const doc = this.modalContainerEl?.ownerDocument ?? document;
+		const containerEl = this.modalContainerEl;
+		const doc = containerEl?.ownerDocument ?? document;
 
 		if (this.wrapperEl) {
 			this.wrapperEl.classList.remove("ivp-theater-active");
@@ -1326,6 +1330,16 @@ export class InlineVideoPlayer {
 				this.theaterPlaceholder.parentNode.insertBefore(this.wrapperEl, this.theaterPlaceholder);
 				this.theaterPlaceholder.parentNode.removeChild(this.theaterPlaceholder);
 			}
+		}
+
+		containerEl?.classList.remove("ivp-fullscreen-modal");
+		activeFullscreenPlayers.delete(this);
+
+		if (activeFullscreenPlayers.size === 0) {
+			doc.documentElement.classList.remove("ivp-fullscreen-active");
+			doc.body.classList.remove("ivp-fullscreen-active");
+			document.documentElement.classList.remove("ivp-fullscreen-active");
+			document.body.classList.remove("ivp-fullscreen-active");
 		}
 
 		const activeModal = this.modal;
@@ -1338,11 +1352,6 @@ export class InlineVideoPlayer {
 
 		if (closeModal && activeModal) {
 			activeModal.closeFromHost();
-		}
-
-		if (!doc.querySelector(".ivp-fullscreen-modal")) {
-			doc.documentElement.classList.remove("ivp-fullscreen-active");
-			doc.body.classList.remove("ivp-fullscreen-active");
 		}
 
 		this.syncUI();

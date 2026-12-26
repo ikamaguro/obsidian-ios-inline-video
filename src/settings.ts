@@ -46,6 +46,38 @@ export class InlineVideoSettingTab extends PluginSettingTab {
 			});
 
 		new Setting(containerEl)
+			.setName("倍速時に音程を維持（ピッチ補正）")
+			.setDesc(
+				"オフ（推奨）にすると iPhone で倍速へ切り替えた際のカクつきを抑えられます。オンにすると声の高さを保ちますが切替時に一瞬引っかかることがあります。"
+			)
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.preservePitch).onChange(async (value) => {
+					this.plugin.settings.preservePitch = value;
+					await this.plugin.saveSettings();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("ギャラリーサムネイルの抽出位置")
+			.setDesc("video-gallery 一覧で動画のどの時点の映像をサムネイルにするか指定します（最序盤を避けると判別しやすくなります）。")
+			.addDropdown((dropdown) =>
+				dropdown
+					.addOption("10%", "動画の 10% 地点")
+					.addOption("20%", "動画の 20% 地点")
+					.addOption("25%", "動画の 25% 地点（推奨）")
+					.addOption("35%", "動画の 35% 地点")
+					.addOption("50%", "動画の中間（50%）")
+					.addOption("3s", "開始 3 秒")
+					.addOption("5s", "開始 5 秒")
+					.addOption("10s", "開始 10 秒")
+					.setValue(this.plugin.settings.galleryThumbPosition)
+					.onChange(async (value) => {
+						this.plugin.settings.galleryThumbPosition = value;
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(containerEl)
 			.setName("デフォルト再生速度")
 			.setDesc("動画を読み込んだ際の通常の再生速度です。")
 			.addDropdown((dropdown) => {

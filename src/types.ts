@@ -5,6 +5,8 @@ export interface InlineVideoSettings {
 	skipSeconds: number;
 	defaultPlaybackRate: number;
 	longPressPlaybackRate: number;
+	preservePitch: boolean;
+	galleryThumbPosition: string;
 	defaultLoop: boolean;
 	defaultMuted: boolean;
 	maxHeightVh: number;
@@ -23,6 +25,8 @@ export const DEFAULT_SETTINGS: InlineVideoSettings = {
 	skipSeconds: 10,
 	defaultPlaybackRate: 1,
 	longPressPlaybackRate: 2,
+	preservePitch: false,
+	galleryThumbPosition: "25%",
 	defaultLoop: false,
 	defaultMuted: false,
 	maxHeightVh: 65,
@@ -53,5 +57,6 @@ export interface VideoGalleryConfig {
 	recursive: boolean;
 	sort: VideoGallerySort;
 	showExtension: boolean;
+	thumbPosition?: string;
 }
 

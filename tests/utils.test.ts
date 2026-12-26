@@ -14,6 +14,7 @@ import {
 	parseInlineVideoBlock,
 	parseTimeToSeconds,
 	parseVideoGalleryBlock,
+	resolveThumbnailTime,
 } from "../src/utils";
 
 describe("isLocalVideoUrl", () => {
@@ -159,13 +160,14 @@ caption: iPhone ローカル動画テスト
 });
 
 describe("parseVideoGalleryBlock", () => {
-	it("parses folder, columns, sort, recursive, and extension options", () => {
+	it("parses folder, columns, sort, recursive, extension, and thumb options", () => {
 		const parsed = parseVideoGalleryBlock(`
 folder: ダウンロード/
 columns: 3
 sort: newest
 recursive: false
 extension: false
+thumb: 35%
 		`);
 		assert.deepEqual(parsed, {
 			folder: "ダウンロード",
@@ -174,6 +176,7 @@ extension: false
 			recursive: false,
 			sort: "newest",
 			showExtension: false,
+			thumbPosition: "35%",
 		});
 	});
 
@@ -193,4 +196,16 @@ extension: false
 		assert.equal(hasVideoExtensionInPath("clips/IMG_6973.MOV"), true);
 	});
 });
+
+describe("resolveThumbnailTime", () => {
+	it("computes percentage and fixed-time thumbnail seek targets safely", () => {
+		assert.equal(resolveThumbnailTime(60, "25%"), 15);
+		assert.equal(resolveThumbnailTime(10, "50%"), 5);
+		assert.equal(resolveThumbnailTime(0.4, "25%"), 0.2);
+		assert.equal(resolveThumbnailTime(60, "5s"), 5);
+		assert.equal(resolveThumbnailTime(4, "10s"), 3.8);
+		assert.equal(resolveThumbnailTime(120, "0:30"), 30);
+	});
+});
+
 

@@ -24,7 +24,6 @@ export interface PlayerOverrides {
 const CONTROLS_AUTO_HIDE_MS = 2800;
 const DOUBLE_TAP_WINDOW_MS = 240;
 const LONG_PRESS_DELAY_MS = 250;
-const RATE_RAMP_DURATION_MS = 120;
 const MOVE_CANCEL_THRESHOLD_PX = 12;
 const VOLUME_SLIDE_THRESHOLD_PX = 10;
 const DISMISS_SWIPE_START_PX = 14;
@@ -52,16 +51,17 @@ export function enforceInlineAttributes(
 	video.setAttribute("x-webkit-playsinline", "");
 	video.setAttribute("controlsList", "nofullscreen");
 
-	// Keep pitch preservation configured upfront so iOS AVPlayer doesn't reinitialize audio pipeline mid-play
+	// Configure pitch preservation upfront: false uses lightweight hardware varispeed on iOS
+	// and avoids AVFoundation's spectral pitch-shifter buffer flush when jumping to 2x.
 	const pitchVideo = video as HTMLVideoElement & {
 		preservesPitch?: boolean;
 		webkitPreservesPitch?: boolean;
 	};
 	if ("preservesPitch" in pitchVideo) {
-		pitchVideo.preservesPitch = true;
+		pitchVideo.preservesPitch = settings.preservePitch;
 	}
 	if ("webkitPreservesPitch" in pitchVideo) {
-		pitchVideo.webkitPreservesPitch = true;
+		pitchVideo.webkitPreservesPitch = settings.preservePitch;
 	}
 
 	if (!video.getAttribute("preload") || video.getAttribute("preload") === "none") {
@@ -975,35 +975,6 @@ export class InlineVideoPlayer {
 		}
 	}
 
-	private rampPlaybackRate(targetRate: number, durationMs: number): void {
-		this.cancelRateRamp();
-		const startRate = Number.isFinite(this.video.playbackRate) && this.video.playbackRate > 0 ? this.video.playbackRate : 1;
-		if (Math.abs(targetRate - startRate) < 0.02 || durationMs <= 0) {
-			this.video.playbackRate = targetRate;
-			this.updateSpeedButtonUI(targetRate);
-			return;
-		}
-
-		const startTime = performance.now();
-		const step = (now: number) => {
-			const progress = clamp((now - startTime) / durationMs, 0, 1);
-			// Smooth ease-out curve so transition feels immediate yet avoids AVPlayer sync flush
-			const eased = 1 - (1 - progress) * (1 - progress);
-			const nextRate = startRate + (targetRate - startRate) * eased;
-			this.video.playbackRate = Math.round(nextRate * 20) / 20;
-
-			if (progress < 1) {
-				this.rateRampRaf = window.requestAnimationFrame(step);
-			} else {
-				this.rateRampRaf = null;
-				this.video.playbackRate = targetRate;
-				this.updateSpeedButtonUI(targetRate);
-			}
-		};
-
-		this.rateRampRaf = window.requestAnimationFrame(step);
-	}
-
 	private updateSpeedButtonUI(displayRate?: number): void {
 		if (!this.speedBtn) {
 			return;
@@ -1021,21 +992,28 @@ export class InlineVideoPlayer {
 		this.preLongPressRate = this.video.playbackRate;
 		const fastRate = this.settings.longPressPlaybackRate;
 
-		if (this.speedPillEl) {
+		// Single atomic write to playbackRate (multiple stepped writes cause repeated AVPlayer clock resync stutters on iOS)
+		this.video.playbackRate = fastRate;
+
+		// Defer visual pill reveal to next animation frame so style work never contends with media rate switch
+		this.cancelRateRamp();
+		this.rateRampRaf = window.requestAnimationFrame(() => {
+			this.rateRampRaf = null;
+			if (this.gestureMode !== "longpress" || !this.speedPillEl) {
+				return;
+			}
 			const label = `▶▶ ${fastRate}x`;
 			if (this.speedPillEl.textContent !== label) {
 				this.speedPillEl.textContent = label;
 			}
 			this.speedPillEl.classList.add("ivp-speed-pill-visible");
-		}
-		this.updateSpeedButtonUI(fastRate);
-		this.rampPlaybackRate(fastRate, RATE_RAMP_DURATION_MS);
+		});
 	}
 
 	private endLongPressSpeed(restoreRate: boolean): void {
 		this.cancelRateRamp();
 		if (restoreRate && Number.isFinite(this.preLongPressRate) && this.preLongPressRate > 0) {
-			this.rampPlaybackRate(this.preLongPressRate, 90);
+			this.video.playbackRate = this.preLongPressRate;
 		}
 		this.speedPillEl?.classList.remove("ivp-speed-pill-visible");
 	}

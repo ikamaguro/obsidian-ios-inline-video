@@ -61,8 +61,20 @@ body.ivp-fullscreen-active .floating-button {
 	overflow: hidden !important;
 }
 
-.modal-container.ivp-fullscreen-modal .modal-close-button {
+.modal-container.ivp-fullscreen-modal > *:not(.modal-bg):not(.ivp-fullscreen-modal-box),
+.modal-container.ivp-fullscreen-modal .modal.ivp-fullscreen-modal-box > *:not(.ivp-fullscreen-modal-content),
+body .modal-container.ivp-fullscreen-modal .modal-close-button,
+body .modal-container.ivp-fullscreen-modal .modal-header,
+body .modal-container.ivp-fullscreen-modal .modal-title,
+body .modal-container.ivp-fullscreen-modal .modal-nav-action,
+.modal-container.ivp-fullscreen-modal .modal-close-button,
+.modal-container.ivp-fullscreen-modal .modal-header {
 	display: none !important;
+	visibility: hidden !important;
+	opacity: 0 !important;
+	pointer-events: none !important;
+	width: 0 !important;
+	height: 0 !important;
 }
 
 .modal-container.ivp-fullscreen-modal .modal-content.ivp-fullscreen-modal-content {

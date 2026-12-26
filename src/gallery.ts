@@ -1,10 +1,10 @@
 import { App, FuzzySuggestModal, MarkdownPostProcessorContext, TAbstractFile, TFile, TFolder } from "obsidian";
 import { InlineVideoPlayer } from "./player";
 import { InlineVideoSettings, VideoGalleryConfig } from "./types";
-import { applyFirstFrameFragment, isVideoExtension, parseVideoGalleryBlock } from "./utils";
+import { isVideoExtension, parseVideoGalleryBlock, resolveThumbnailTime } from "./utils";
 
 const THUMB_MAX_DIM = 360;
-const THUMB_CAPTURE_TIMEOUT_MS = 6000;
+const THUMB_CAPTURE_TIMEOUT_MS = 8000;
 const MAX_CONCURRENT_CAPTURES = 2;
 
 const thumbnailCache = new Map<string, string>();
@@ -12,6 +12,7 @@ const thumbnailCache = new Map<string, string>();
 interface CaptureJob {
 	cacheKey: string;
 	resourceUrl: string;
+	thumbPosition: string;
 	resolve: (dataUrl: string | null) => void;
 }
 
@@ -19,13 +20,13 @@ class ThumbnailQueue {
 	private queue: CaptureJob[] = [];
 	private active = 0;
 
-	enqueue(cacheKey: string, resourceUrl: string): Promise<string | null> {
+	enqueue(cacheKey: string, resourceUrl: string, thumbPosition: string): Promise<string | null> {
 		const cached = thumbnailCache.get(cacheKey);
 		if (cached) {
 			return Promise.resolve(cached);
 		}
 		return new Promise((resolve) => {
-			this.queue.push({ cacheKey, resourceUrl, resolve });
+			this.queue.push({ cacheKey, resourceUrl, thumbPosition, resolve });
 			this.pump();
 		});
 	}
@@ -42,7 +43,7 @@ class ThumbnailQueue {
 				continue;
 			}
 			this.active++;
-			this.captureFrame(job.resourceUrl)
+			this.captureFrame(job.resourceUrl, job.thumbPosition)
 				.then((dataUrl) => {
 					if (dataUrl) {
 						thumbnailCache.set(job.cacheKey, dataUrl);
@@ -59,7 +60,7 @@ class ThumbnailQueue {
 		}
 	}
 
-	private captureFrame(resourceUrl: string): Promise<string | null> {
+	private captureFrame(resourceUrl: string, thumbPosition: string): Promise<string | null> {
 		return new Promise((resolve) => {
 			const video = document.createElement("video");
 			video.muted = true;
@@ -69,6 +70,7 @@ class ThumbnailQueue {
 			video.preload = "auto";
 
 			let settled = false;
+			let seekStarted = false;
 			let timer: number | null = null;
 
 			const finish = (result: string | null) => {
@@ -80,8 +82,8 @@ class ThumbnailQueue {
 					window.clearTimeout(timer);
 					timer = null;
 				}
-				video.removeEventListener("loadeddata", onFrameReady);
-				video.removeEventListener("seeked", onFrameReady);
+				video.removeEventListener("loadedmetadata", onMetadata);
+				video.removeEventListener("seeked", onSeeked);
 				video.removeEventListener("error", onError);
 				try {
 					video.pause();
@@ -95,7 +97,7 @@ class ThumbnailQueue {
 
 			const onError = () => finish(null);
 
-			const onFrameReady = () => {
+			const drawCurrentFrame = () => {
 				const vw = video.videoWidth;
 				const vh = video.videoHeight;
 				if (!vw || !vh) {
@@ -123,11 +125,29 @@ class ThumbnailQueue {
 				}
 			};
 
+			const onSeeked = () => {
+				// Wait 1 animation frame on iOS WebKit so the decoded target frame is ready for drawImage
+				window.requestAnimationFrame(() => drawCurrentFrame());
+			};
+
+			const onMetadata = () => {
+				if (seekStarted) {
+					return;
+				}
+				seekStarted = true;
+				const targetTime = resolveThumbnailTime(video.duration, thumbPosition);
+				try {
+					video.currentTime = targetTime;
+				} catch {
+					drawCurrentFrame();
+				}
+			};
+
 			timer = window.setTimeout(() => finish(null), THUMB_CAPTURE_TIMEOUT_MS);
-			video.addEventListener("loadeddata", onFrameReady, { once: true });
-			video.addEventListener("seeked", onFrameReady, { once: true });
+			video.addEventListener("loadedmetadata", onMetadata, { once: true });
+			video.addEventListener("seeked", onSeeked, { once: true });
 			video.addEventListener("error", onError, { once: true });
-			video.src = applyFirstFrameFragment(resourceUrl);
+			video.src = resourceUrl;
 			video.load();
 		});
 	}
@@ -260,6 +280,8 @@ export function renderVideoGalleryBlock(
 	const grid = root.createDiv({ cls: "ivp-gallery-grid" });
 	grid.style.setProperty("--ivp-gallery-cols", String(config.columns));
 
+	const thumbPosition = config.thumbPosition ?? getSettings().galleryThumbPosition ?? "25%";
+
 	const loadItemThumb = (file: TFile, thumbBox: HTMLElement) => {
 		if (thumbBox.dataset.ivpThumbLoaded === "true") {
 			return;
@@ -267,9 +289,9 @@ export function renderVideoGalleryBlock(
 		thumbBox.dataset.ivpThumbLoaded = "true";
 
 		const resourceUrl = app.vault.getResourcePath(file);
-		const cacheKey = `${file.path}:${file.stat?.mtime ?? 0}`;
+		const cacheKey = `${file.path}:${file.stat?.mtime ?? 0}:${thumbPosition}`;
 
-		sharedThumbQueue.enqueue(cacheKey, resourceUrl).then((dataUrl) => {
+		sharedThumbQueue.enqueue(cacheKey, resourceUrl, thumbPosition).then((dataUrl) => {
 			if (!thumbBox.isConnected) {
 				return;
 			}
@@ -286,10 +308,12 @@ export function renderVideoGalleryBlock(
 				img.loading = "lazy";
 			} else {
 				// Graceful fallback when canvas extraction isn't available
+				const fallbackSec = resolveThumbnailTime(0, thumbPosition);
+				const fallbackSrc = resourceUrl.includes("#") ? resourceUrl : `${resourceUrl}#t=${fallbackSec}`;
 				const fallbackVideo = thumbBox.createEl("video", {
 					cls: "ivp-gallery-thumb-video",
 					attr: {
-						src: applyFirstFrameFragment(resourceUrl),
+						src: fallbackSrc,
 						preload: "metadata",
 						playsinline: "",
 						"webkit-playsinline": "",

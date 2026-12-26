@@ -473,6 +473,14 @@ export function parseVideoGalleryBlock(source: string): VideoGalleryConfig {
 				}
 				break;
 			}
+			case "thumb":
+			case "thumbnail":
+			case "time": {
+				if (value) {
+					config.thumbPosition = value.trim();
+				}
+				break;
+			}
 			default:
 				break;
 		}
@@ -480,5 +488,44 @@ export function parseVideoGalleryBlock(source: string): VideoGalleryConfig {
 
 	return config;
 }
+
+/**
+ * Computes the target seek time (in seconds) for thumbnail frame extraction
+ * given a video's duration and a position spec like "25%", "5s", "10", or "0:15".
+ */
+export function resolveThumbnailTime(duration: number, positionSpec = "25%"): number {
+	const spec = (positionSpec || "25%").trim();
+	const hasDuration = Number.isFinite(duration) && duration > 0;
+
+	const pctMatch = /^(\d+(?:\.\d+)?)%$/.exec(spec);
+	if (pctMatch) {
+		const pct = clamp(Number(pctMatch[1]), 1, 95);
+		if (!hasDuration) {
+			return 2;
+		}
+		if (duration <= 0.6) {
+			return duration * 0.5;
+		}
+		return clamp(duration * (pct / 100), 0.3, Math.max(0.3, duration - 0.2));
+	}
+
+	const parsedSec = parseTimeToSeconds(spec);
+	if (parsedSec !== undefined) {
+		if (!hasDuration) {
+			return parsedSec;
+		}
+		if (duration <= 0.5) {
+			return duration * 0.5;
+		}
+		return clamp(parsedSec, 0, Math.max(0, duration - 0.2));
+	}
+
+	// Safe fallback: 25% of duration
+	if (!hasDuration) {
+		return 2;
+	}
+	return clamp(duration * 0.25, 0.3, Math.max(0.3, duration - 0.2));
+}
+
 
 

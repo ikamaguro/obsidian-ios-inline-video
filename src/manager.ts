@@ -108,6 +108,9 @@ export class InlineVideoManager {
 		overrides: PlayerOverrides = {},
 		bypassScopeCheck = false
 	): InlineVideoPlayer | null {
+		if (video.dataset.ivpSkip === "true") {
+			return null;
+		}
 		if (this.players.has(video)) {
 			if (video.isConnected) {
 				this.everConnected.add(video);

@@ -43,3 +43,15 @@ export interface InlineVideoBlockConfig {
 	caption?: string;
 	maxHeightVh?: number;
 }
+
+export type VideoGallerySort = "name" | "name-desc" | "newest" | "oldest";
+
+export interface VideoGalleryConfig {
+	folder?: string;
+	files: string[];
+	columns: number;
+	recursive: boolean;
+	sort: VideoGallerySort;
+	showExtension: boolean;
+}
+

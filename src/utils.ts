@@ -1,4 +1,22 @@
-import { InlineVideoBlockConfig, PLAYBACK_RATES } from "./types";
+import { InlineVideoBlockConfig, PLAYBACK_RATES, VideoGalleryConfig, VideoGallerySort } from "./types";
+
+const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "m4v", "webm", "ogv", "3gp", "3g2"]);
+
+export function isVideoExtension(ext: string | null | undefined): boolean {
+	if (!ext) {
+		return false;
+	}
+	return VIDEO_EXTENSIONS.has(ext.replace(/^\./, "").trim().toLowerCase());
+}
+
+export function hasVideoExtensionInPath(filePath: string): boolean {
+	const clean = filePath.split("#")[0].split("?")[0].trim();
+	const dotIdx = clean.lastIndexOf(".");
+	if (dotIdx === -1 || dotIdx === clean.length - 1) {
+		return false;
+	}
+	return isVideoExtension(clean.slice(dotIdx + 1));
+}
 
 const LOCAL_URL_PREFIXES = [
 	"capacitor://",
@@ -346,4 +364,121 @@ export function mapSeekBarRatio(
 	}
 	return rect.height > 0 ? clamp((clientY - rect.top) / rect.height, 0, 1) : 0;
 }
+
+/**
+ * Parses a ```video-gallery``` code block into a structured gallery configuration.
+ * Supports specifying a Vault folder (`folder: ...`), explicit video files (`[[clip.mov]]`
+ * or `- clip.mp4`), or both.
+ */
+export function parseVideoGalleryBlock(source: string): VideoGalleryConfig {
+	const config: VideoGalleryConfig = {
+		files: [],
+		columns: 3,
+		recursive: true,
+		sort: "name",
+		showExtension: true,
+	};
+
+	const lines = source
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0 && !line.startsWith("#"));
+
+	let readingFilesList = false;
+
+	for (const line of lines) {
+		// Bullet item (`- [[video.mov]]` or `- video.mp4`)
+		if (/^[-*]\s+/.test(line)) {
+			const target = normalizeLinkTarget(line.replace(/^[-*]\s+/, ""));
+			if (target) {
+				config.files.push(target);
+			}
+			continue;
+		}
+
+		const colonIdx = line.indexOf(":");
+		if (colonIdx === -1) {
+			const normalized = normalizeLinkTarget(line);
+			if (!normalized) {
+				continue;
+			}
+			// If it looks like a wikilink or video file, add to files list; otherwise treat as folder path
+			if (readingFilesList || line.includes("[[") || hasVideoExtensionInPath(normalized)) {
+				config.files.push(normalized);
+			} else if (!config.folder) {
+				config.folder = normalized.replace(/^\/+|\/+$/g, "");
+			}
+			continue;
+		}
+
+		readingFilesList = false;
+		const key = line.slice(0, colonIdx).trim().toLowerCase();
+		const value = line.slice(colonIdx + 1).trim();
+
+		switch (key) {
+			case "folder":
+			case "dir":
+			case "path": {
+				const cleaned = normalizeLinkTarget(value);
+				if (cleaned === "/" || cleaned === "." || cleaned.toLowerCase() === "all") {
+					config.folder = cleaned;
+				} else {
+					config.folder = cleaned.replace(/^\/+|\/+$/g, "");
+				}
+				break;
+			}
+			case "files":
+			case "file":
+			case "videos": {
+				if (!value) {
+					readingFilesList = true;
+				} else {
+					const items = value
+						.split(",")
+						.map((s) => normalizeLinkTarget(s))
+						.filter(Boolean);
+					config.files.push(...items);
+				}
+				break;
+			}
+			case "columns":
+			case "cols": {
+				const num = Number(value);
+				if (Number.isFinite(num)) {
+					config.columns = Math.round(clamp(num, 1, 5));
+				}
+				break;
+			}
+			case "recursive":
+			case "subfolders": {
+				const parsed = parseBoolean(value);
+				if (parsed !== undefined) {
+					config.recursive = parsed;
+				}
+				break;
+			}
+			case "sort": {
+				const lower = value.toLowerCase();
+				if (lower === "name" || lower === "name-desc" || lower === "newest" || lower === "oldest") {
+					config.sort = lower as VideoGallerySort;
+				}
+				break;
+			}
+			case "extension":
+			case "ext":
+			case "showextension": {
+				const parsed = parseBoolean(value);
+				if (parsed !== undefined) {
+					config.showExtension = parsed;
+				}
+				break;
+			}
+			default:
+				break;
+		}
+	}
+
+	return config;
+}
+
 

@@ -4,13 +4,16 @@ import {
 	applyFirstFrameFragment,
 	clamp,
 	formatTime,
+	hasVideoExtensionInPath,
 	isLocalVideoUrl,
+	isVideoExtension,
 	mapSeekBarRatio,
 	mapStageGestureCoords,
 	nextPlaybackRate,
 	normalizeLinkTarget,
 	parseInlineVideoBlock,
 	parseTimeToSeconds,
+	parseVideoGalleryBlock,
 } from "../src/utils";
 
 describe("isLocalVideoUrl", () => {
@@ -154,3 +157,40 @@ caption: iPhone ローカル動画テスト
 		assert.equal(normalizeLinkTarget(' "folder/test.mp4" '), "folder/test.mp4");
 	});
 });
+
+describe("parseVideoGalleryBlock", () => {
+	it("parses folder, columns, sort, recursive, and extension options", () => {
+		const parsed = parseVideoGalleryBlock(`
+folder: ダウンロード/
+columns: 3
+sort: newest
+recursive: false
+extension: false
+		`);
+		assert.deepEqual(parsed, {
+			folder: "ダウンロード",
+			files: [],
+			columns: 3,
+			recursive: false,
+			sort: "newest",
+			showExtension: false,
+		});
+	});
+
+	it("parses explicit file lists and bare folder names", () => {
+		const fileList = parseVideoGalleryBlock(`
+[[IMG_6966.MOV]]
+- IMG_6967.MOV
+- media/IMG_6968.mp4
+		`);
+		assert.equal(fileList.folder, undefined);
+		assert.deepEqual(fileList.files, ["IMG_6966.MOV", "IMG_6967.MOV", "media/IMG_6968.mp4"]);
+
+		const bareFolder = parseVideoGalleryBlock("Videos/Travel");
+		assert.equal(bareFolder.folder, "Videos/Travel");
+		assert.equal(isVideoExtension("MOV"), true);
+		assert.equal(isVideoExtension("png"), false);
+		assert.equal(hasVideoExtensionInPath("clips/IMG_6973.MOV"), true);
+	});
+});
+

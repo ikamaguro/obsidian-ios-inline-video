@@ -1,6 +1,6 @@
 {
   "name": "obsidian-ios-inline-video",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "description": "Play local videos inline inside Obsidian on iPhone without launching the native iOS fullscreen viewer.",
   "main": "main.js",
   "scripts": {

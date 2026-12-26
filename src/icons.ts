@@ -158,6 +158,11 @@ export function createIcon(name: IconName, size = 20): SVGSVGElement {
 }
 
 export function setButtonIcon(button: HTMLElement, name: IconName, size = 20): void {
+	const key = `${name}:${size}`;
+	if (button.dataset.ivpIconKey === key && button.firstChild) {
+		return;
+	}
+	button.dataset.ivpIconKey = key;
 	while (button.firstChild) {
 		button.removeChild(button.firstChild);
 	}

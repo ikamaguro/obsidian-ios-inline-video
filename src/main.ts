@@ -1,4 +1,5 @@
-import { MarkdownPostProcessorContext, Notice, Plugin, TFile } from "obsidian";
+import { Editor, MarkdownPostProcessorContext, Notice, Plugin, TFile } from "obsidian";
+import { renderVideoGalleryBlock, VideoFolderSuggestModal } from "./gallery";
 import { InlineVideoManager } from "./manager";
 import { InlineVideoSettingTab } from "./settings";
 import { DEFAULT_SETTINGS, InlineVideoSettings } from "./types";
@@ -24,6 +25,11 @@ export default class IOSInlineVideoPlugin extends Plugin {
 			this.renderInlineVideoBlock(source, el, ctx);
 		});
 
+		// ```video-gallery``` code block: 3-column thumbnail + title grid for a folder or list of videos
+		this.registerMarkdownCodeBlockProcessor("video-gallery", (source, el, ctx) => {
+			renderVideoGalleryBlock(this.app, () => this.settings, source, el, ctx);
+		});
+
 		// Rescan on workspace transitions (Live Preview, direct video file view, tab switches)
 		this.registerEvent(
 			this.app.workspace.on("layout-change", () => {
@@ -40,6 +46,17 @@ export default class IOSInlineVideoPlugin extends Plugin {
 				window.setTimeout(() => this.manager.scanContainer(document.body), 50);
 			})
 		);
+
+		this.addCommand({
+			id: "insert-video-gallery",
+			name: "動画サムネイル一覧（フォルダ選択）を挿入",
+			editorCallback: (editor: Editor) => {
+				new VideoFolderSuggestModal(this.app, (folderPath) => {
+					const block = `\n\`\`\`video-gallery\nfolder: ${folderPath}\n\`\`\`\n`;
+					editor.replaceSelection(block);
+				}).open();
+			},
+		});
 
 		this.addCommand({
 			id: "pause-all-inline-videos",

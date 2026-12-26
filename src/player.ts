@@ -23,7 +23,8 @@ export interface PlayerOverrides {
 
 const CONTROLS_AUTO_HIDE_MS = 2800;
 const DOUBLE_TAP_WINDOW_MS = 240;
-const LONG_PRESS_DELAY_MS = 300;
+const LONG_PRESS_DELAY_MS = 250;
+const RATE_RAMP_DURATION_MS = 120;
 const MOVE_CANCEL_THRESHOLD_PX = 12;
 const VOLUME_SLIDE_THRESHOLD_PX = 10;
 const DISMISS_SWIPE_START_PX = 14;
@@ -50,6 +51,18 @@ export function enforceInlineAttributes(
 	video.setAttribute("webkit-playsinline", "");
 	video.setAttribute("x-webkit-playsinline", "");
 	video.setAttribute("controlsList", "nofullscreen");
+
+	// Keep pitch preservation configured upfront so iOS AVPlayer doesn't reinitialize audio pipeline mid-play
+	const pitchVideo = video as HTMLVideoElement & {
+		preservesPitch?: boolean;
+		webkitPreservesPitch?: boolean;
+	};
+	if ("preservesPitch" in pitchVideo) {
+		pitchVideo.preservesPitch = true;
+	}
+	if ("webkitPreservesPitch" in pitchVideo) {
+		pitchVideo.webkitPreservesPitch = true;
+	}
 
 	if (!video.getAttribute("preload") || video.getAttribute("preload") === "none") {
 		video.setAttribute("preload", "metadata");
@@ -97,6 +110,7 @@ export class InlineVideoPlayer {
 	private settings: InlineVideoSettings;
 	private overrides: PlayerOverrides;
 	private onPlayCallback?: (player: InlineVideoPlayer) => void;
+	private onExitFullscreenCallback?: () => void;
 	private volumeCtrl: VideoVolumeController;
 
 	private originalControls: boolean;
@@ -142,6 +156,7 @@ export class InlineVideoPlayer {
 	private volumeHudTimer: number | null = null;
 	private singleTapTimer: number | null = null;
 	private longPressTimer: number | null = null;
+	private rateRampRaf: number | null = null;
 
 	private activeStagePointerId: number | null = null;
 	private gestureMode: StageGestureMode = "idle";
@@ -334,8 +349,18 @@ export class InlineVideoPlayer {
 			this.updateBufferedUI();
 		};
 
-		const onVolumeOrRateChange = () => {
-			this.syncUI();
+		const onVolumeChange = () => {
+			if (this.muteBtn) {
+				const muted = this.video.muted || this.volumeCtrl.getVolume() <= 0.005;
+				setButtonIcon(this.muteBtn, muted ? "volumeOff" : "volumeOn", 18);
+				this.muteBtn.classList.toggle("ivp-active", muted);
+			}
+		};
+
+		const onRateChange = () => {
+			if (this.rateRampRaf === null) {
+				this.updateSpeedButtonUI();
+			}
 		};
 
 		const onError = () => {
@@ -350,8 +375,8 @@ export class InlineVideoPlayer {
 		this.addCleanup(this.video, "loadedmetadata", onLoadedMetadata);
 		this.addCleanup(this.video, "durationchange", onLoadedMetadata);
 		this.addCleanup(this.video, "progress", onProgress);
-		this.addCleanup(this.video, "volumechange", onVolumeOrRateChange);
-		this.addCleanup(this.video, "ratechange", onVolumeOrRateChange);
+		this.addCleanup(this.video, "volumechange", onVolumeChange);
+		this.addCleanup(this.video, "ratechange", onRateChange);
 		this.addCleanup(this.video, "error", onError);
 	}
 
@@ -943,25 +968,76 @@ export class InlineVideoPlayer {
 		);
 	}
 
+	private cancelRateRamp(): void {
+		if (this.rateRampRaf !== null) {
+			window.cancelAnimationFrame(this.rateRampRaf);
+			this.rateRampRaf = null;
+		}
+	}
+
+	private rampPlaybackRate(targetRate: number, durationMs: number): void {
+		this.cancelRateRamp();
+		const startRate = Number.isFinite(this.video.playbackRate) && this.video.playbackRate > 0 ? this.video.playbackRate : 1;
+		if (Math.abs(targetRate - startRate) < 0.02 || durationMs <= 0) {
+			this.video.playbackRate = targetRate;
+			this.updateSpeedButtonUI(targetRate);
+			return;
+		}
+
+		const startTime = performance.now();
+		const step = (now: number) => {
+			const progress = clamp((now - startTime) / durationMs, 0, 1);
+			// Smooth ease-out curve so transition feels immediate yet avoids AVPlayer sync flush
+			const eased = 1 - (1 - progress) * (1 - progress);
+			const nextRate = startRate + (targetRate - startRate) * eased;
+			this.video.playbackRate = Math.round(nextRate * 20) / 20;
+
+			if (progress < 1) {
+				this.rateRampRaf = window.requestAnimationFrame(step);
+			} else {
+				this.rateRampRaf = null;
+				this.video.playbackRate = targetRate;
+				this.updateSpeedButtonUI(targetRate);
+			}
+		};
+
+		this.rateRampRaf = window.requestAnimationFrame(step);
+	}
+
+	private updateSpeedButtonUI(displayRate?: number): void {
+		if (!this.speedBtn) {
+			return;
+		}
+		const rate = Number((displayRate ?? this.video.playbackRate).toFixed(2));
+		const label = `${rate}x`;
+		if (this.speedBtn.textContent !== label) {
+			this.speedBtn.textContent = label;
+		}
+		this.speedBtn.classList.toggle("ivp-active", Math.abs(rate - 1) > 0.01);
+	}
+
 	private startLongPressSpeed(): void {
 		this.gestureMode = "longpress";
 		this.preLongPressRate = this.video.playbackRate;
 		const fastRate = this.settings.longPressPlaybackRate;
-		this.video.playbackRate = fastRate;
 
 		if (this.speedPillEl) {
-			this.speedPillEl.textContent = `▶▶ ${fastRate}x`;
+			const label = `▶▶ ${fastRate}x`;
+			if (this.speedPillEl.textContent !== label) {
+				this.speedPillEl.textContent = label;
+			}
 			this.speedPillEl.classList.add("ivp-speed-pill-visible");
 		}
-		this.syncUI();
+		this.updateSpeedButtonUI(fastRate);
+		this.rampPlaybackRate(fastRate, RATE_RAMP_DURATION_MS);
 	}
 
 	private endLongPressSpeed(restoreRate: boolean): void {
+		this.cancelRateRamp();
 		if (restoreRate && Number.isFinite(this.preLongPressRate) && this.preLongPressRate > 0) {
-			this.video.playbackRate = this.preLongPressRate;
+			this.rampPlaybackRate(this.preLongPressRate, 90);
 		}
 		this.speedPillEl?.classList.remove("ivp-speed-pill-visible");
-		this.syncUI();
 	}
 
 	private clearLongPressTimer(): void {
@@ -1221,18 +1297,22 @@ export class InlineVideoPlayer {
 		}
 	}
 
+	openFullscreen(onExit?: () => void): void {
+		this.onExitFullscreenCallback = onExit;
+		this.enterTheaterMode(true);
+	}
+
 	private enterTheaterMode(autoPlay: boolean): void {
 		if (this.isTheater || !this.wrapperEl) {
 			return;
 		}
 		const wrapper = this.wrapperEl;
 		const parentNode = wrapper.parentNode;
-		if (!parentNode) {
-			return;
+		if (parentNode) {
+			const placeholder = document.createComment("ivp-theater-placeholder");
+			parentNode.insertBefore(placeholder, wrapper);
+			this.theaterPlaceholder = placeholder;
 		}
-		const placeholder = document.createComment("ivp-theater-placeholder");
-		parentNode.insertBefore(placeholder, wrapper);
-		this.theaterPlaceholder = placeholder;
 
 		this.orientationMode = this.isPhysicalPortrait() ? "portrait" : "landscape";
 
@@ -1302,8 +1382,10 @@ export class InlineVideoPlayer {
 			return;
 		}
 		this.clearLongPressTimer();
+		this.cancelRateRamp();
 		if (this.gestureMode === "longpress") {
-			this.endLongPressSpeed(true);
+			this.video.playbackRate = this.preLongPressRate;
+			this.speedPillEl?.classList.remove("ivp-speed-pill-visible");
 		}
 		this.gestureMode = "idle";
 		this.activeStagePointerId = null;
@@ -1345,18 +1427,21 @@ export class InlineVideoPlayer {
 		}
 
 		const activeModal = this.modal;
+		const onExit = this.onExitFullscreenCallback;
 		this.modal = null;
 		this.modalContainerEl = null;
 		this.rotatorEl = null;
 		this.theaterPlaceholder = null;
 		this.isTheater = false;
 		this.orientationMode = "portrait";
+		this.onExitFullscreenCallback = undefined;
 
 		if (closeModal && activeModal) {
 			activeModal.closeFromHost();
 		}
 
 		this.syncUI();
+		onExit?.();
 	}
 
 	private setControlsVisible(visible: boolean): void {
@@ -1512,6 +1597,7 @@ export class InlineVideoPlayer {
 		this.exitTheaterMode();
 		this.clearHideTimer();
 		this.clearLongPressTimer();
+		this.cancelRateRamp();
 		if (this.toastTimer !== null) {
 			window.clearTimeout(this.toastTimer);
 			this.toastTimer = null;

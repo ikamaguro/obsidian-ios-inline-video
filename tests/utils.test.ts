@@ -5,6 +5,7 @@ import {
 	clamp,
 	formatTime,
 	hasVideoExtensionInPath,
+	isFastPlaybackRate,
 	isLocalVideoUrl,
 	isVideoExtension,
 	mapSeekBarRatio,
@@ -92,6 +93,16 @@ describe("playback helpers", () => {
 		assert.equal(clamp(15, 0, 10), 10);
 		assert.equal(clamp(-3, 0, 10), 0);
 		assert.equal(clamp(Number.NaN, 0, 10), 0);
+	});
+
+	it("identifies fast playback rates strictly above 1.0x", () => {
+		assert.equal(isFastPlaybackRate(0.5), false);
+		assert.equal(isFastPlaybackRate(1), false);
+		assert.equal(isFastPlaybackRate(1.0), false);
+		assert.equal(isFastPlaybackRate(1.25), true);
+		assert.equal(isFastPlaybackRate(2), true);
+		assert.equal(isFastPlaybackRate(3), true);
+		assert.equal(isFastPlaybackRate(Number.NaN), false);
 	});
 });
 

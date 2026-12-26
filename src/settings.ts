@@ -46,6 +46,18 @@ export class InlineVideoSettingTab extends PluginSettingTab {
 			});
 
 		new Setting(containerEl)
+			.setName("倍速再生時のみ自動でミュート")
+			.setDesc(
+				"オンにすると、長押し倍速や 1.25x〜3x の倍速再生中だけ一時的にミュートし、通常速度に戻すと自動で音声を復帰します。iPhone で倍速時の音声処理（ピッチ補正等）を省けるため、カクつきや音ズレの軽減に効果的です。"
+			)
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.muteOnFastPlayback).onChange(async (value) => {
+					this.plugin.settings.muteOnFastPlayback = value;
+					await this.plugin.saveSettings();
+				})
+			);
+
+		new Setting(containerEl)
 			.setName("倍速時に音程を維持（ピッチ補正）")
 			.setDesc(
 				"オン（推奨・iOS標準）にすると倍速時も声の高さを維持します。オフにすると音程は高くなりますが音声処理が簡略化されます。"

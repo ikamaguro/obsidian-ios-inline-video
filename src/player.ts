@@ -6,6 +6,7 @@ import {
 	applyFirstFrameFragment,
 	clamp,
 	formatTime,
+	isFastPlaybackRate,
 	mapSeekBarRatio,
 	mapStageGestureCoords,
 	nextPlaybackRate,
@@ -204,6 +205,7 @@ export class InlineVideoPlayer {
 	private volumeSlideStartLevel = 1;
 	private dismissLastVdy = 0;
 	private preLongPressRate = 1;
+	private autoMutedForFastPlayback = false;
 	private suppressNextClickUntil = 0;
 
 	// Thumbnail tap vs scroll guard
@@ -261,7 +263,7 @@ export class InlineVideoPlayer {
 		}
 		if (Number.isFinite(targetRate) && targetRate > 0) {
 			this.video.defaultPlaybackRate = targetRate;
-			this.video.playbackRate = targetRate;
+			this.applyPlaybackRate(targetRate);
 		}
 	}
 
@@ -279,6 +281,7 @@ export class InlineVideoPlayer {
 			enforceInlineAttributes(this.video, this.settings, this.settings.controlMode === "custom");
 			this.applyMaxHeight();
 			this.updateSkipLabels();
+			this.syncFastPlaybackMute();
 		}
 	}
 
@@ -380,7 +383,7 @@ export class InlineVideoPlayer {
 				this.appliedInitialRate = true;
 				const targetRate = this.overrides.speed ?? this.settings.defaultPlaybackRate;
 				if (Number.isFinite(targetRate) && targetRate > 0 && Math.abs(targetRate - this.video.playbackRate) > 0.01) {
-					this.video.playbackRate = targetRate;
+					this.applyPlaybackRate(targetRate);
 				}
 			}
 			this.hideError();
@@ -404,11 +407,7 @@ export class InlineVideoPlayer {
 		};
 
 		const onVolumeChange = () => {
-			if (this.muteBtn) {
-				const muted = this.video.muted || this.volumeCtrl.getVolume() <= 0.005;
-				setButtonIcon(this.muteBtn, muted ? "volumeOff" : "volumeOn", 18);
-				this.muteBtn.classList.toggle("ivp-active", muted);
-			}
+			this.updateMuteButtonUI();
 		};
 
 		const onRateChange = () => {
@@ -761,7 +760,7 @@ export class InlineVideoPlayer {
 				e.preventDefault();
 				e.stopPropagation();
 				const next = nextPlaybackRate(this.video.playbackRate);
-				this.video.playbackRate = next;
+				this.applyPlaybackRate(next);
 				this.showToast(`${next}x`);
 				this.syncUI();
 				this.scheduleAutoHide();
@@ -788,6 +787,8 @@ export class InlineVideoPlayer {
 			(e) => {
 				e.preventDefault();
 				e.stopPropagation();
+				// Manual mute/unmute explicitly overrides fast-playback auto-mute
+				this.autoMutedForFastPlayback = false;
 				const muted = this.volumeCtrl.toggleMute();
 				this.showToast(muted ? "ミュート" : "音声 ON");
 				this.syncUI();
@@ -935,6 +936,7 @@ export class InlineVideoPlayer {
 				if (this.gestureMode === "volume") {
 					pe.preventDefault();
 					pe.stopPropagation();
+					this.autoMutedForFastPlayback = false;
 					const sensitivity = clamp(visualHeight * 0.45, 150, 260);
 					// Sliding UP (negative vdy) increases volume; sliding DOWN decreases volume
 					const nextVolume = clamp(this.volumeSlideStartLevel - vdy / sensitivity, 0, 1);
@@ -1040,13 +1042,54 @@ export class InlineVideoPlayer {
 		this.speedBtn.classList.toggle("ivp-active", Math.abs(rate - 1) > 0.01);
 	}
 
+	/**
+	 * Applies a playback rate change while coordinating the optional `muteOnFastPlayback` setting.
+	 * Ordering is deliberate for iOS AVPlayer:
+	 * - Entering fast playback (>1.0x): mute BEFORE raising playbackRate so AVPlayer skips audio
+	 *   time-stretch/pitch-shift buffer re-priming during the speed transition.
+	 * - Returning to normal/slow speed (<=1.0x): restore playbackRate FIRST, then unmute so audio
+	 *   resumes cleanly at 1.0x without running fast-speed DSP.
+	 */
+	private applyPlaybackRate(nextRate: number): void {
+		const shouldAutoMute = this.settings.muteOnFastPlayback && isFastPlaybackRate(nextRate);
+		if (shouldAutoMute) {
+			if (!this.autoMutedForFastPlayback && !this.video.muted && this.volumeCtrl.getVolume() > 0.005) {
+				this.autoMutedForFastPlayback = true;
+				this.volumeCtrl.setTemporaryMute(true);
+			}
+			this.video.playbackRate = nextRate;
+		} else {
+			this.video.playbackRate = nextRate;
+			if (this.autoMutedForFastPlayback) {
+				this.autoMutedForFastPlayback = false;
+				this.volumeCtrl.setTemporaryMute(false);
+			}
+		}
+		this.updateMuteButtonUI();
+	}
+
+	private syncFastPlaybackMute(): void {
+		const isFast = isFastPlaybackRate(this.video.playbackRate);
+		if (this.settings.muteOnFastPlayback && isFast) {
+			if (!this.autoMutedForFastPlayback && !this.video.muted && this.volumeCtrl.getVolume() > 0.005) {
+				this.autoMutedForFastPlayback = true;
+				this.volumeCtrl.setTemporaryMute(true);
+				this.updateMuteButtonUI();
+			}
+		} else if (this.autoMutedForFastPlayback) {
+			this.autoMutedForFastPlayback = false;
+			this.volumeCtrl.setTemporaryMute(false);
+			this.updateMuteButtonUI();
+		}
+	}
+
 	private startLongPressSpeed(): void {
 		this.gestureMode = "longpress";
 		this.preLongPressRate = this.video.playbackRate;
 		const fastRate = this.settings.longPressPlaybackRate;
 
-		// Single atomic write to playbackRate (multiple stepped writes cause repeated AVPlayer clock resync stutters on iOS)
-		this.video.playbackRate = fastRate;
+		// Single atomic write to playbackRate (with optional pre-mute so AVPlayer skips audio DSP transition)
+		this.applyPlaybackRate(fastRate);
 
 		// Defer visual pill reveal to next animation frame so style work never contends with media rate switch
 		this.cancelRateRamp();
@@ -1066,7 +1109,9 @@ export class InlineVideoPlayer {
 	private endLongPressSpeed(restoreRate: boolean): void {
 		this.cancelRateRamp();
 		if (restoreRate && Number.isFinite(this.preLongPressRate) && this.preLongPressRate > 0) {
-			this.video.playbackRate = this.preLongPressRate;
+			this.applyPlaybackRate(this.preLongPressRate);
+		} else {
+			this.syncFastPlaybackMute();
 		}
 		this.speedPillEl?.classList.remove("ivp-speed-pill-visible");
 	}
@@ -1418,7 +1463,7 @@ export class InlineVideoPlayer {
 		this.clearLongPressTimer();
 		this.cancelRateRamp();
 		if (this.gestureMode === "longpress") {
-			this.video.playbackRate = this.preLongPressRate;
+			this.applyPlaybackRate(this.preLongPressRate);
 			this.speedPillEl?.classList.remove("ivp-speed-pill-visible");
 		}
 		this.gestureMode = "idle";

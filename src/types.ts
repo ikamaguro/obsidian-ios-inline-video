@@ -5,6 +5,7 @@ export interface InlineVideoSettings {
 	skipSeconds: number;
 	defaultPlaybackRate: number;
 	longPressPlaybackRate: number;
+	muteOnFastPlayback: boolean;
 	preservePitch: boolean;
 	galleryThumbPosition: string;
 	defaultLoop: boolean;
@@ -25,6 +26,7 @@ export const DEFAULT_SETTINGS: InlineVideoSettings = {
 	skipSeconds: 10,
 	defaultPlaybackRate: 1,
 	longPressPlaybackRate: 2,
+	muteOnFastPlayback: false,
 	preservePitch: true,
 	galleryThumbPosition: "0s",
 	defaultLoop: false,

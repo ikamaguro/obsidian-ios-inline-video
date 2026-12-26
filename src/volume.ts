@@ -193,6 +193,36 @@ export class VideoVolumeController {
 		return true;
 	}
 
+	/**
+	 * Temporarily mutes or restores audio (e.g. during fast-forward) without altering
+	 * the user's saved volume level and without ever attaching a Web Audio graph.
+	 */
+	setTemporaryMute(muted: boolean): void {
+		const existing = audioGraphs.get(this.video);
+		if (muted) {
+			this.video.muted = true;
+			if (existing) {
+				try {
+					existing.gain.gain.value = 0;
+				} catch {
+					// Ignore
+				}
+			}
+			return;
+		}
+
+		if (this.level > 0.005) {
+			this.video.muted = false;
+			if (existing) {
+				try {
+					existing.gain.gain.value = this.level;
+				} catch {
+					// Ignore
+				}
+			}
+		}
+	}
+
 	resumeIfNeeded(): void {
 		if (audioGraphs.has(this.video) && sharedAudioContext && sharedAudioContext.state === "suspended") {
 			sharedAudioContext.resume().catch(() => {});

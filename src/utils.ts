@@ -186,6 +186,13 @@ export function nextPlaybackRate(current: number): number {
 }
 
 /**
+ * Returns true when playback rate is strictly faster than normal 1.0x speed.
+ */
+export function isFastPlaybackRate(rate: number): boolean {
+	return Number.isFinite(rate) && rate > 1.01;
+}
+
+/**
  * Strips Obsidian wiki-link brackets like `[[path/to/video.mp4|alias]]` to `path/to/video.mp4`.
  */
 export function normalizeLinkTarget(raw: string): string {

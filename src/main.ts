@@ -176,7 +176,18 @@ export default class IOSInlineVideoPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		const saved = (await this.loadData()) as Partial<InlineVideoSettings> | null;
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
+
+		// One-time v1.4.0 migration: upgrade old v1.3.2 default ("0s") to "15s" now that
+		// thumbnails are persistently cached in IndexedDB. Future user changes are preserved.
+		if (saved && !saved.thumbPositionMigratedV14) {
+			if (!saved.galleryThumbPosition || saved.galleryThumbPosition === "0s") {
+				this.settings.galleryThumbPosition = "15s";
+			}
+			this.settings.thumbPositionMigratedV14 = true;
+			await this.saveData(this.settings);
+		}
 	}
 
 	async saveSettings(): Promise<void> {

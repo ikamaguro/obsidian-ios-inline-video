@@ -534,5 +534,19 @@ export function resolveThumbnailTime(duration: number, positionSpec = "25%"): nu
 	return clamp(duration * 0.25, 0.3, Math.max(0.3, duration - 0.2));
 }
 
+/**
+ * Builds a deterministic persistent cache key for a video thumbnail so vault switches,
+ * file edits, or thumbnail extraction time changes automatically invalidate stale entries.
+ */
+export function buildThumbnailCacheKey(
+	vaultName: string,
+	filePath: string,
+	mtime: number,
+	size: number,
+	thumbPosition: string
+): string {
+	return `${vaultName}::${filePath}::${mtime}::${size}::${(thumbPosition || "15s").trim().toLowerCase()}`;
+}
+
 
 

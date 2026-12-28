@@ -1,23 +1,29 @@
 import { App, FuzzySuggestModal, MarkdownPostProcessorContext, TAbstractFile, TFile, TFolder } from "obsidian";
 import { InlineVideoPlayer } from "./player";
+import { getCachedThumbnail, getMemoryCachedThumbnail, setCachedThumbnail } from "./thumbCache";
 import { InlineVideoSettings, VideoGalleryConfig } from "./types";
-import { applyFirstFrameFragment, isVideoExtension, parseVideoGalleryBlock, resolveThumbnailTime } from "./utils";
+import {
+	applyFirstFrameFragment,
+	buildThumbnailCacheKey,
+	isVideoExtension,
+	parseVideoGalleryBlock,
+	resolveThumbnailTime,
+} from "./utils";
 
 const THUMB_MAX_DIM = 360;
-const THUMB_CAPTURE_TIMEOUT_MS = 6000;
+const THUMB_CAPTURE_TIMEOUT_MS = 10000;
 const MAX_CONCURRENT_CAPTURES = 2;
-
-const thumbnailCache = new Map<string, string>();
 
 interface CaptureJob {
 	cacheKey: string;
 	resourceUrl: string;
 	thumbPosition: string;
-	resolve: (dataUrl: string | null) => void;
+	resolvers: Array<(dataUrl: string | null) => void>;
 }
 
 class ThumbnailQueue {
 	private queue: CaptureJob[] = [];
+	private pendingByKey = new Map<string, CaptureJob>();
 	private active = 0;
 	private paused = false;
 	private activeAborters = new Set<() => void>();
@@ -43,14 +49,42 @@ class ThumbnailQueue {
 	}
 
 	enqueue(cacheKey: string, resourceUrl: string, thumbPosition: string): Promise<string | null> {
-		const cached = thumbnailCache.get(cacheKey);
-		if (cached) {
-			return Promise.resolve(cached);
+		const memHit = getMemoryCachedThumbnail(cacheKey);
+		if (memHit) {
+			return Promise.resolve(memHit);
 		}
-		return new Promise((resolve) => {
-			this.queue.push({ cacheKey, resourceUrl, thumbPosition, resolve });
-			this.pump();
+
+		return getCachedThumbnail(cacheKey).then((persisted) => {
+			if (persisted) {
+				return persisted;
+			}
+
+			const existing = this.pendingByKey.get(cacheKey);
+			if (existing) {
+				return new Promise<string | null>((resolve) => {
+					existing.resolvers.push(resolve);
+				});
+			}
+
+			return new Promise<string | null>((resolve) => {
+				const job: CaptureJob = {
+					cacheKey,
+					resourceUrl,
+					thumbPosition,
+					resolvers: [resolve],
+				};
+				this.pendingByKey.set(cacheKey, job);
+				this.queue.push(job);
+				this.pump();
+			});
 		});
+	}
+
+	private resolveJob(job: CaptureJob, dataUrl: string | null): void {
+		this.pendingByKey.delete(job.cacheKey);
+		for (const resolve of job.resolvers) {
+			resolve(dataUrl);
+		}
 	}
 
 	private pump(): void {
@@ -62,9 +96,9 @@ class ThumbnailQueue {
 			if (!job) {
 				return;
 			}
-			const cached = thumbnailCache.get(job.cacheKey);
-			if (cached) {
-				job.resolve(cached);
+			const memHit = getMemoryCachedThumbnail(job.cacheKey);
+			if (memHit) {
+				this.resolveJob(job, memHit);
 				continue;
 			}
 			this.active++;
@@ -76,12 +110,12 @@ class ThumbnailQueue {
 						return;
 					}
 					if (result.dataUrl) {
-						thumbnailCache.set(job.cacheKey, result.dataUrl);
+						setCachedThumbnail(job.cacheKey, result.dataUrl).catch(() => {});
 					}
-					job.resolve(result.dataUrl);
+					this.resolveJob(job, result.dataUrl);
 				})
 				.catch(() => {
-					job.resolve(null);
+					this.resolveJob(job, null);
 				})
 				.finally(() => {
 					this.active--;
@@ -349,7 +383,8 @@ export function renderVideoGalleryBlock(
 	const grid = root.createDiv({ cls: "ivp-gallery-grid" });
 	grid.style.setProperty("--ivp-gallery-cols", String(config.columns));
 
-	const thumbPosition = config.thumbPosition ?? getSettings().galleryThumbPosition ?? "0s";
+	const thumbPosition = config.thumbPosition ?? getSettings().galleryThumbPosition ?? "15s";
+	const vaultName = app.vault.getName();
 
 	const loadItemThumb = (file: TFile, thumbBox: HTMLElement) => {
 		if (thumbBox.dataset.ivpThumbLoaded === "true") {
@@ -358,7 +393,13 @@ export function renderVideoGalleryBlock(
 		thumbBox.dataset.ivpThumbLoaded = "true";
 
 		const resourceUrl = app.vault.getResourcePath(file);
-		const cacheKey = `${file.path}:${file.stat?.mtime ?? 0}:${thumbPosition}`;
+		const cacheKey = buildThumbnailCacheKey(
+			vaultName,
+			file.path,
+			file.stat?.mtime ?? 0,
+			file.stat?.size ?? 0,
+			thumbPosition
+		);
 
 		sharedThumbQueue.enqueue(cacheKey, resourceUrl, thumbPosition).then((dataUrl) => {
 			if (!thumbBox.isConnected) {

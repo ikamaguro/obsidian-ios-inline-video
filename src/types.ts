@@ -16,6 +16,7 @@ export interface InlineVideoSettings {
 	firstFramePreviewFix: boolean;
 	localVideosOnly: boolean;
 	preventLivePreviewKeyboard: boolean;
+	thumbPositionMigratedV14?: boolean;
 }
 
 export const PLAYBACK_RATES: readonly number[] = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -28,7 +29,7 @@ export const DEFAULT_SETTINGS: InlineVideoSettings = {
 	longPressPlaybackRate: 2,
 	muteOnFastPlayback: false,
 	preservePitch: true,
-	galleryThumbPosition: "0s",
+	galleryThumbPosition: "15s",
 	defaultLoop: false,
 	defaultMuted: false,
 	maxHeightVh: 65,
@@ -37,6 +38,7 @@ export const DEFAULT_SETTINGS: InlineVideoSettings = {
 	firstFramePreviewFix: true,
 	localVideosOnly: true,
 	preventLivePreviewKeyboard: true,
+	thumbPositionMigratedV14: true,
 };
 
 export interface InlineVideoBlockConfig {

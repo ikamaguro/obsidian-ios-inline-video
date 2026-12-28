@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
 	applyFirstFrameFragment,
+	buildThumbnailCacheKey,
 	clamp,
 	formatTime,
 	hasVideoExtensionInPath,
@@ -214,8 +215,20 @@ describe("resolveThumbnailTime", () => {
 		assert.equal(resolveThumbnailTime(10, "50%"), 5);
 		assert.equal(resolveThumbnailTime(0.4, "25%"), 0.2);
 		assert.equal(resolveThumbnailTime(60, "5s"), 5);
+		assert.equal(resolveThumbnailTime(60, "15s"), 15);
+		assert.equal(resolveThumbnailTime(8, "15s"), 7.8);
 		assert.equal(resolveThumbnailTime(4, "10s"), 3.8);
 		assert.equal(resolveThumbnailTime(120, "0:30"), 30);
+	});
+
+	it("builds deterministic persistent cache keys sensitive to vault, mtime, size, and position", () => {
+		const k1 = buildThumbnailCacheKey("MainVault", "videos/IMG_001.MOV", 1700000000, 123456, "15s");
+		const k2 = buildThumbnailCacheKey("MainVault", "videos/IMG_001.MOV", 1700000000, 123456, " 15S ");
+		const k3 = buildThumbnailCacheKey("MainVault", "videos/IMG_001.MOV", 1700000001, 123456, "15s");
+		const k4 = buildThumbnailCacheKey("OtherVault", "videos/IMG_001.MOV", 1700000000, 123456, "15s");
+		assert.equal(k1, k2);
+		assert.notEqual(k1, k3);
+		assert.notEqual(k1, k4);
 	});
 });
 

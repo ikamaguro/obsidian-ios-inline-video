@@ -1,5 +1,6 @@
-import { App, PluginSettingTab, Setting } from "obsidian";
+import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type IOSInlineVideoPlugin from "./main";
+import { clearThumbnailCache, getThumbnailCacheStats, THUMB_CACHE_MAX_ENTRIES } from "./thumbCache";
 import { ControlMode, LONG_PRESS_RATES, PLAYBACK_RATES } from "./types";
 
 export class InlineVideoSettingTab extends PluginSettingTab {
@@ -72,11 +73,12 @@ export class InlineVideoSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("ギャラリーサムネイルの抽出位置")
 			.setDesc(
-				"video-gallery 一覧で表示するサムネイルの時点を選びます。容量が大きい動画では「最速・冒頭フレーム」が最も高速に表示されます（途中地点は読み込みに時間がかかります）。"
+				"video-gallery 一覧で表示するサムネイルの時点を選びます。生成したサムネイルは端末内（IndexedDB）に永続キャッシュされるため、2回目以降は再起動後も高速に表示されます。"
 			)
 			.addDropdown((dropdown) =>
 				dropdown
-					.addOption("0s", "最速・冒頭フレーム（推奨）")
+					.addOption("15s", "開始 15 秒（推奨）")
+					.addOption("0s", "最速・冒頭フレーム")
 					.addOption("3s", "開始 3 秒")
 					.addOption("5s", "開始 5 秒")
 					.addOption("10s", "開始 10 秒")
@@ -91,6 +93,35 @@ export class InlineVideoSettingTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					})
 			);
+
+		const cacheSetting = new Setting(containerEl)
+			.setName("サムネイルキャッシュ（端末内）")
+			.setDesc(`保存中: 読み込み中...（上限 ${THUMB_CACHE_MAX_ENTRIES} 件・古い順に自動削除）`);
+
+		const refreshCacheStats = () => {
+			getThumbnailCacheStats()
+				.then(({ count, estimatedBytes }) => {
+					const mb = (estimatedBytes / (1024 * 1024)).toFixed(2);
+					cacheSetting.setDesc(
+						`保存中: ${count} 件（約 ${mb} MB / 上限 ${THUMB_CACHE_MAX_ENTRIES} 件・古い順に自動削除・iCloud同期対象外）`
+					);
+				})
+				.catch(() => {
+					cacheSetting.setDesc(`上限 ${THUMB_CACHE_MAX_ENTRIES} 件・古い順に自動削除`);
+				});
+		};
+		refreshCacheStats();
+
+		cacheSetting.addButton((btn) =>
+			btn
+				.setButtonText("キャッシュを削除")
+				.setWarning()
+				.onClick(async () => {
+					await clearThumbnailCache();
+					new Notice("サムネイルキャッシュを削除しました");
+					refreshCacheStats();
+				})
+		);
 
 		new Setting(containerEl)
 			.setName("デフォルト再生速度")

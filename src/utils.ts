@@ -548,5 +548,34 @@ export function buildThumbnailCacheKey(
 	return `${vaultName}::${filePath}::${mtime}::${size}::${(thumbPosition || "15s").trim().toLowerCase()}`;
 }
 
+/**
+ * Returns true if a captured canvas RGBA buffer is completely transparent (unrendered
+ * WebKit video texture) or pure digital black (max RGB channel <= 6 across sampled pixels).
+ */
+export function isBlankCanvasFrame(rgba: Uint8ClampedArray): boolean {
+	const totalPixels = Math.floor(rgba.length / 4);
+	if (totalPixels === 0) {
+		return true;
+	}
+	const step = Math.max(1, Math.floor(totalPixels / 256));
+	let hasOpaquePixel = false;
+	let maxChannel = 0;
+	for (let p = 0; p < totalPixels; p += step) {
+		const i = p * 4;
+		if (rgba[i + 3] === 0) {
+			continue;
+		}
+		hasOpaquePixel = true;
+		const peak = Math.max(rgba[i], rgba[i + 1], rgba[i + 2]);
+		if (peak > maxChannel) {
+			maxChannel = peak;
+			if (maxChannel > 6) {
+				return false;
+			}
+		}
+	}
+	return !hasOpaquePixel || maxChannel <= 6;
+}
+
 
 

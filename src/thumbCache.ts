@@ -4,7 +4,7 @@
  */
 
 const DB_NAME = "ios-inline-video-thumb-cache";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = "thumbnails";
 const LAST_USED_INDEX = "lastUsed";
 
@@ -53,7 +53,7 @@ function openCacheDb(): Promise<IDBDatabase | null> {
 	dbPromise = new Promise<IDBDatabase | null>((resolve) => {
 		try {
 			const request = indexedDB.open(DB_NAME, DB_VERSION);
-			request.onupgradeneeded = () => {
+			request.onupgradeneeded = (event) => {
 				const db = request.result;
 				let store: IDBObjectStore;
 				if (!db.objectStoreNames.contains(STORE_NAME)) {
@@ -63,6 +63,10 @@ function openCacheDb(): Promise<IDBDatabase | null> {
 				}
 				if (!store.indexNames.contains(LAST_USED_INDEX)) {
 					store.createIndex(LAST_USED_INDEX, "lastUsed", { unique: false });
+				}
+				// v1.4.1 migration: clear any black unrendered thumbnails cached in v1.4.0
+				if (event.oldVersion > 0 && event.oldVersion < 2) {
+					store.clear();
 				}
 			};
 			request.onsuccess = () => {

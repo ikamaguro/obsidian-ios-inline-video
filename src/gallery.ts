@@ -5,14 +5,15 @@ import { InlineVideoSettings, VideoGalleryConfig } from "./types";
 import {
 	applyFirstFrameFragment,
 	buildThumbnailCacheKey,
+	isBlankCanvasFrame,
 	isVideoExtension,
 	parseVideoGalleryBlock,
 	resolveThumbnailTime,
 } from "./utils";
 
 const THUMB_MAX_DIM = 360;
-const THUMB_CAPTURE_TIMEOUT_MS = 10000;
-const MAX_CONCURRENT_CAPTURES = 2;
+const THUMB_CAPTURE_TIMEOUT_MS = 12000;
+const MAX_CONCURRENT_CAPTURES = 1;
 
 interface CaptureJob {
 	cacheKey: string;
@@ -134,27 +135,54 @@ class ThumbnailQueue {
 		thumbPosition: string
 	): Promise<{ dataUrl: string | null; aborted: boolean }> {
 		return new Promise((resolve) => {
+			const fastStart = this.isFastStartSpec(thumbPosition);
 			const video = document.createElement("video");
 			video.muted = true;
+			video.defaultMuted = true;
 			video.playsInline = true;
+			video.setAttribute("muted", "");
 			video.setAttribute("playsinline", "");
 			video.setAttribute("webkit-playsinline", "");
-			video.preload = "metadata";
+			video.setAttribute("aria-hidden", "true");
+			video.dataset.ivpSkip = "true";
+			// CRITICAL FOR iOS WKWebView:
+			// Mid-video seeks require `preload="auto"` and render-tree attachment so AVPlayer
+			// actually decodes and uploads the target CVPixelBuffer before `drawImage()`.
+			video.preload = fastStart ? "metadata" : "auto";
+			video.style.position = "fixed";
+			video.style.left = "0";
+			video.style.top = "0";
+			video.style.width = "2px";
+			video.style.height = "2px";
+			video.style.opacity = "0.001";
+			video.style.pointerEvents = "none";
+			video.style.zIndex = "-1";
+			document.body.appendChild(video);
 
-			const fastStart = this.isFastStartSpec(thumbPosition);
 			let settled = false;
 			let seekStarted = false;
+			let seekCompleted = false;
+			let decodeKicked = false;
+			let kicking = false;
+			let fallbackSeekTried = false;
 			let timer: number | null = null;
+			let kickTimer: number | null = null;
 
 			const cleanup = () => {
 				if (timer !== null) {
 					window.clearTimeout(timer);
 					timer = null;
 				}
+				if (kickTimer !== null) {
+					window.clearTimeout(kickTimer);
+					kickTimer = null;
+				}
 				this.activeAborters.delete(abort);
 				video.removeEventListener("loadeddata", onLoadedData);
+				video.removeEventListener("canplay", onCanPlay);
 				video.removeEventListener("loadedmetadata", onMetadata);
 				video.removeEventListener("seeked", onSeeked);
+				video.removeEventListener("timeupdate", onKickFrame);
 				video.removeEventListener("error", onError);
 				try {
 					video.pause();
@@ -163,6 +191,7 @@ class ThumbnailQueue {
 				} catch {
 					// Ignore release errors
 				}
+				video.remove();
 			};
 
 			const finish = (dataUrl: string | null, aborted = false) => {
@@ -179,12 +208,11 @@ class ThumbnailQueue {
 
 			const onError = () => finish(null);
 
-			const drawCurrentFrame = () => {
+			const tryDrawCurrentFrame = (): { dataUrl: string | null; blank: boolean } => {
 				const vw = video.videoWidth;
 				const vh = video.videoHeight;
-				if (!vw || !vh) {
-					finish(null);
-					return;
+				if (!vw || !vh || video.readyState < 2) {
+					return { dataUrl: null, blank: true };
 				}
 				try {
 					const scale = Math.min(1, THUMB_MAX_DIM / Math.max(vw, vh));
@@ -195,29 +223,145 @@ class ThumbnailQueue {
 					canvas.height = ch;
 					const ctx = canvas.getContext("2d");
 					if (!ctx) {
-						finish(null);
-						return;
+						return { dataUrl: null, blank: true };
 					}
 					ctx.drawImage(video, 0, 0, cw, ch);
+					try {
+						const pixels = ctx.getImageData(0, 0, cw, ch).data;
+						if (isBlankCanvasFrame(pixels)) {
+							return { dataUrl: null, blank: true };
+						}
+					} catch {
+						// If canvas is tainted (should not happen for local Vault files), fall through
+					}
 					const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
-					finish(dataUrl && dataUrl.length > 32 ? dataUrl : null);
+					return {
+						dataUrl: dataUrl && dataUrl.length > 32 ? dataUrl : null,
+						blank: false,
+					};
 				} catch {
-					finish(null);
+					return { dataUrl: null, blank: true };
 				}
 			};
 
+			const onKickFrame = () => {
+				if (settled || !kicking) {
+					return;
+				}
+				kicking = false;
+				video.removeEventListener("timeupdate", onKickFrame);
+				if (kickTimer !== null) {
+					window.clearTimeout(kickTimer);
+					kickTimer = null;
+				}
+				try {
+					video.pause();
+				} catch {
+					// Ignore
+				}
+				window.requestAnimationFrame(() => attemptCapture());
+			};
+
+			const triggerDecodeKick = () => {
+				decodeKicked = true;
+				kicking = true;
+				video.addEventListener("timeupdate", onKickFrame, { once: true });
+				kickTimer = window.setTimeout(() => {
+					kickTimer = null;
+					onKickFrame();
+				}, 220);
+
+				const rvfc = (
+					video as HTMLVideoElement & {
+						requestVideoFrameCallback?: (cb: () => void) => number;
+					}
+				).requestVideoFrameCallback;
+				if (typeof rvfc === "function") {
+					try {
+						rvfc.call(video, () => onKickFrame());
+					} catch {
+						// Ignore
+					}
+				}
+
+				try {
+					const p = video.play();
+					if (p && typeof p.catch === "function") {
+						p.catch(() => {
+							// Autoplay rejected; fall back immediately on kickTimer
+						});
+					}
+				} catch {
+					// Ignore
+				}
+			};
+
+			const attemptCapture = () => {
+				if (settled || kicking) {
+					return;
+				}
+				const { dataUrl, blank } = tryDrawCurrentFrame();
+				if (dataUrl && !blank) {
+					finish(dataUrl);
+					return;
+				}
+
+				// On iOS WebKit, a brief muted play/pause kick forces AVPlayer to flush the
+				// decoded CVPixelBuffer to the compositor so drawImage() gets real pixels.
+				if (!decodeKicked) {
+					triggerDecodeKick();
+					return;
+				}
+
+				// If the requested timestamp itself is pure black (e.g. a black fade at 15s),
+				// try one early non-zero fallback timestamp before giving up without caching black.
+				if (!fastStart && !fallbackSeekTried) {
+					fallbackSeekTried = true;
+					decodeKicked = false;
+					seekCompleted = false;
+					const dur = video.duration;
+					const fallbackTime =
+						Number.isFinite(dur) && dur > 0 ? Math.min(0.5, Math.max(0.05, dur * 0.1)) : 0.1;
+					try {
+						video.currentTime = fallbackTime;
+						return;
+					} catch {
+						// Fall through to finish(null)
+					}
+				}
+
+				// Never cache an unrendered/black frame; returning null lets the DOM video fallback show it
+				finish(null);
+			};
+
+			const onReadyForCapture = () => {
+				if (settled || kicking || video.readyState < 2) {
+					return;
+				}
+				if (!fastStart && (!seekCompleted || video.seeking)) {
+					return;
+				}
+				window.requestAnimationFrame(() => attemptCapture());
+			};
+
 			const onLoadedData = () => {
-				if (fastStart) {
-					drawCurrentFrame();
+				if (fastStart || seekCompleted) {
+					onReadyForCapture();
+				}
+			};
+
+			const onCanPlay = () => {
+				if (fastStart || seekCompleted) {
+					onReadyForCapture();
 				}
 			};
 
 			const onSeeked = () => {
-				if (fastStart) {
-					drawCurrentFrame();
-				} else {
-					window.requestAnimationFrame(() => drawCurrentFrame());
+				seekCompleted = true;
+				if (video.readyState >= 2) {
+					onReadyForCapture();
 				}
+				// Otherwise onLoadedData / onCanPlay will trigger once frame data is ready
 			};
 
 			const onMetadata = () => {
@@ -225,24 +369,28 @@ class ThumbnailQueue {
 					return;
 				}
 				seekStarted = true;
+				seekCompleted = false;
 				const targetTime = resolveThumbnailTime(video.duration, thumbPosition);
 				try {
 					video.currentTime = targetTime;
 				} catch {
-					drawCurrentFrame();
+					seekCompleted = true;
+					onReadyForCapture();
 				}
 			};
 
 			timer = window.setTimeout(() => finish(null), THUMB_CAPTURE_TIMEOUT_MS);
 			if (fastStart) {
-				// Fast path (same as v1.3.0): decode first keyframe immediately without mid-file byte-range seek
 				video.addEventListener("loadeddata", onLoadedData, { once: true });
+				video.addEventListener("canplay", onCanPlay, { once: true });
 				video.addEventListener("seeked", onSeeked, { once: true });
 				video.addEventListener("error", onError, { once: true });
 				video.src = applyFirstFrameFragment(resourceUrl);
 			} else {
 				video.addEventListener("loadedmetadata", onMetadata, { once: true });
-				video.addEventListener("seeked", onSeeked, { once: true });
+				video.addEventListener("loadeddata", onLoadedData);
+				video.addEventListener("canplay", onCanPlay);
+				video.addEventListener("seeked", onSeeked);
 				video.addEventListener("error", onError, { once: true });
 				video.src = resourceUrl;
 			}

@@ -6,6 +6,7 @@ import {
 	clamp,
 	formatTime,
 	hasVideoExtensionInPath,
+	isBlankCanvasFrame,
 	isFastPlaybackRate,
 	isLocalVideoUrl,
 	isVideoExtension,
@@ -229,6 +230,26 @@ describe("resolveThumbnailTime", () => {
 		assert.equal(k1, k2);
 		assert.notEqual(k1, k3);
 		assert.notEqual(k1, k4);
+	});
+
+	it("detects transparent and pure-black unrendered canvas frames", () => {
+		const transparent = new Uint8ClampedArray(16 * 4);
+		assert.equal(isBlankCanvasFrame(transparent), true);
+
+		const pureBlack = new Uint8ClampedArray(16 * 4);
+		for (let i = 3; i < pureBlack.length; i += 4) {
+			pureBlack[i] = 255;
+		}
+		assert.equal(isBlankCanvasFrame(pureBlack), true);
+
+		const dimRealFrame = new Uint8ClampedArray(16 * 4);
+		for (let i = 0; i < dimRealFrame.length; i += 4) {
+			dimRealFrame[i] = 18;
+			dimRealFrame[i + 1] = 14;
+			dimRealFrame[i + 2] = 12;
+			dimRealFrame[i + 3] = 255;
+		}
+		assert.equal(isBlankCanvasFrame(dimRealFrame), false);
 	});
 });
 
